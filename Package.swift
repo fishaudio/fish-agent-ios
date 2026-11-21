@@ -21,7 +21,10 @@ let package = Package(
     targets: [
         .target(
             name: "FishAgent",
-            dependencies: [.product(name: "LiveKit", package: "client-sdk-swift")]
+            dependencies: [.product(name: "LiveKit", package: "client-sdk-swift")],
+            // Reports what Swift 6 language mode would reject, as warnings, so the
+            // sources stay ready for it.
+            swiftSettings: [.enableExperimentalFeature("StrictConcurrency")]
         ),
         .testTarget(
             name: "FishAgentTests",
