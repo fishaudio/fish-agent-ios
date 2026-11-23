@@ -18,7 +18,9 @@ let package = Package(
         ),
         .testTarget(
             name: "FishAgentTests",
-            dependencies: ["FishAgent"]
+            dependencies: ["FishAgent"],
+            // Read from disk by the tests, through the test file's own path.
+            exclude: ["Fixtures"]
         ),
     ]
 )
