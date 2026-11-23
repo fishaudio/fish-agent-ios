@@ -9,3 +9,8 @@ DerivedData/
 
 # Resolved by each app, not by this library.
 Package.resolved
+
+# The example backend's key
+.env
+.env.*
+!.env.example

@@ -2,11 +2,11 @@
 
 Real event sequences from LiveKit's Swift SDK 2.19.0, recorded on 2026-11-21 against a production agent. They are the input for the transport tests: the fake room used in those tests replays these sequences, so the tests check our logic against what LiveKit actually does on iOS, not against what we assumed.
 
-**Recorded on a simulator** (iPhone 16, iOS 18.5). Nothing here has been checked on a physical iPhone yet.
+**Recorded on a simulator** (iPhone 16, iOS 18.5). Calls through the finished SDK were later checked on an iPhone 12 (see `Example/README.md`), but these sequences were not recorded again there. Two things differ on the phone: `disconnect` returns in about 0.3 seconds, not 2.6, and the audio session is in video-chat or voice-chat mode, not `default`.
 
 ## How they were made
 
-A throwaway app joined a session through the SDK's own `LiveKitRoomAdapter`, following the join order in `docs/protocol.md`, and printed every fact the adapter reported and each of its own actions as one JSON line. The app is not in the repository.
+A throwaway app joined a session through the SDK's own `LiveKitRoomAdapter`, following the join order in `docs/protocol.md` of [fish-agent-sdk](https://github.com/fishaudio/fish-agent-sdk), and printed every fact the adapter reported and each of its own actions as one JSON line. The app is not in the repository.
 
 Each line has:
 
@@ -33,7 +33,7 @@ The `audio.session.*` and `mic.enabled` lines also carry the `AVAudioSession` ca
 
 ## What they show
 
-Where iOS differs from the browser SDK that `packages/client/src/transport/livekit.ts` is written for, and from Android (see `android/agent/src/test/resources/livekit-recordings/README.md`).
+Where iOS differs from the browser SDK that `packages/client/src/transport/livekit.ts` in fish-agent-sdk is written for, and from Android (see the recordings in `fishaudio/fish-agent-android`).
 
 1. **`connect` returns with the room already connected.** Android returns while still connecting.
 2. **Setting an attribute waits for the server's answer** and the local participant then reports the change. `"pending"` set right after `connect` returns is accepted (`pending-before-connect.jsonl`). On Android an attribute set that early is dropped.
@@ -48,5 +48,5 @@ Where iOS differs from the browser SDK that `packages/client/src/transport/livek
 ## Not recorded
 
 - Any of this on a physical iPhone.
-- Network outages and reconnects. The simulator shares the Mac's network, so an outage cannot be made for it alone. The transport's reconnect rules are tested with the sequences recorded on Android.
+- Network outages and reconnects. The simulator shares the Mac's network, so an outage cannot be made for it alone. The transport's reconnect rules are tested with the sequences recorded on Android. Reconnecting was later tried through the finished SDK on an iPhone 12 and worked (see `Example/README.md`), but the event order was not recorded there.
 - An agent that leaves while the room stays open (older runtimes).

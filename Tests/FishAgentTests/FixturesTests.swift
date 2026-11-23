@@ -2,7 +2,8 @@ import Foundation
 import XCTest
 @testable import FishAgent
 
-/// Runs the conformance fixtures in packages/protocol/fixtures, the same files
+/// Runs the conformance fixtures in Fixtures/ (copied from fish-agent-sdk's
+/// packages/protocol/fixtures by scripts/sync-fixtures.sh), the same files
 /// the TypeScript client and the Android SDK run. See the README there for the
 /// format.
 ///
