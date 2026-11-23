@@ -12,10 +12,17 @@ repo="fishaudio/fish-agent-sdk"
 ref="${1:-main}"
 dest="$(cd "$(dirname "$0")/.." && pwd)/Tests/FishAgentTests/Fixtures"
 
-auth=()
-if [ -n "${GITHUB_TOKEN:-}" ]; then auth=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
+# A branch or tag is resolved to its commit; a full commit id is used as it is.
+if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+  sha="$ref"
+else
+  sha="$(git ls-remote "https://github.com/$repo.git" "refs/heads/$ref" "refs/tags/$ref" | head -1 | cut -f1)"
+fi
+if [ -z "$sha" ]; then
+  echo "No branch or tag named $ref in $repo" >&2
+  exit 1
+fi
 
-sha="$(curl -fsSL ${auth[@]+"${auth[@]}"} -H "Accept: application/vnd.github.sha" "https://api.github.com/repos/$repo/commits/$ref")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "https://codeload.github.com/$repo/tar.gz/$sha" | tar -xz -C "$tmp" --strip-components=1
