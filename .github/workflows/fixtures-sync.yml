@@ -1,0 +1,76 @@
+name: Fixtures sync
+
+# The conformance fixtures are written in fishaudio/fish-agent-sdk and copied
+# here. Every week this takes the newest copy. If anything changed it runs the
+# tests and opens a pull request with the result: failing tests there mean this
+# SDK has to catch up with a change in the protocol.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: macos-15
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      FIXTURES: Tests/FishAgentTests/Fixtures
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy the fixtures
+        run: scripts/sync-fixtures.sh
+
+      - name: See whether anything changed
+        id: diff
+        run: |
+          git add -A "$FIXTURES"
+          if git diff --cached --quiet -- "$FIXTURES" ":(exclude)$FIXTURES/SOURCE"; then
+            echo "The copy is up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test with the new fixtures
+        if: steps.diff.outputs.changed == 'true'
+        id: test
+        run: |
+          set +e
+          swift test > test.log 2>&1
+          status=$?
+          set -e
+          tail -40 test.log
+          if [ $status -eq 0 ]; then echo "result=pass" >> "$GITHUB_OUTPUT"; else echo "result=fail" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Open or update the pull request
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          source="$(cat "$FIXTURES/SOURCE")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B fixtures-sync
+          git commit -m "test: sync the conformance fixtures from fish-agent-sdk" -m "Copied from $source."
+          git push --force origin fixtures-sync
+          {
+            echo "The conformance fixtures changed in fish-agent-sdk. This is the new copy, from \`$source\`."
+            echo
+            if [ "${{ steps.test.outputs.result }}" = "pass" ]; then
+              echo "**The tests pass with it.**"
+            else
+              echo "**The tests fail with it**, so the SDK has to follow a change in the protocol before this can merge. The end of the test log:"
+              echo
+              echo '```'
+              tail -40 test.log
+              echo '```'
+            fi
+          } > body.md
+          if [ "$(gh pr list --head fixtures-sync --state open --json number --jq length)" = "0" ]; then
+            gh pr create --head fixtures-sync --base main --title "test: sync the conformance fixtures" --body-file body.md
+          else
+            gh pr edit fixtures-sync --body-file body.md
+          fi
