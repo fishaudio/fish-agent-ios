@@ -57,10 +57,10 @@ final class ConversationTests: XCTestCase {
     private func make(
         _ environment: FakeEnvironment? = nil,
         defaults: SessionOptions = SessionOptions(),
-        mobile: MobileOptions = MobileOptions()
+        options: ConversationOptions = ConversationOptions()
     ) -> (Conversation, FakeEnvironment) {
         let environment = environment ?? FakeEnvironment()
-        return (Conversation(defaults: defaults, mobile: mobile, environment: environment), environment)
+        return (Conversation(defaults: defaults, options: options, environment: environment), environment)
     }
 
     private func failure(_ body: () async throws -> Void) async -> Error? {
@@ -291,7 +291,7 @@ final class ConversationTests: XCTestCase {
         try await first.startSession(auth)
 
         let error = await failure { try await second.startSession(self.auth) }
-        guard case .callAlreadyActive? = error as? ConversationUsageError else { return XCTFail("got \(String(describing: error))") }
+        XCTAssertEqual(error as? ConversationUsageError, .callAlreadyActive)
         XCTAssertTrue(secondEnvironment.transports.isEmpty)
         XCTAssertEqual(second.status, .idle)
 
@@ -357,7 +357,7 @@ final class ConversationTests: XCTestCase {
 
         try await conversation.endSession()
         XCTAssertEqual(conversation.messages, expected)
-        XCTAssertEqual(conversation.transcript().count, 2)
+        XCTAssertEqual(conversation.transcript.count, 2)
 
         try await conversation.startSession(auth)
         XCTAssertTrue(conversation.messages.isEmpty)
@@ -415,7 +415,7 @@ final class ConversationTests: XCTestCase {
     // MARK: - Audio route and tools
 
     func testTheAudioRouteAppliesToTheCallAndIsKeptForTheNextOne() async throws {
-        let (conversation, environment) = make(mobile: MobileOptions(audioOutput: .speaker))
+        let (conversation, environment) = make(options: ConversationOptions(audioOutput: .speaker))
         XCTAssertEqual(conversation.audioOutput, .speaker)
         conversation.setAudioOutput(.earpiece)
         XCTAssertEqual(conversation.audioOutput, .earpiece)
@@ -461,7 +461,7 @@ final class ConversationTests: XCTestCase {
     }
 
     func testReleasingTheConversationEndsItsEventStreams() async throws {
-        var conversation: Conversation? = Conversation(defaults: SessionOptions(), mobile: MobileOptions(), environment: FakeEnvironment())
+        var conversation: Conversation? = Conversation(defaults: SessionOptions(), options: ConversationOptions(), environment: FakeEnvironment())
         let stream = conversation!.events()
         let reader = Task { @MainActor in
             for await _ in stream {}
@@ -482,7 +482,7 @@ final class ConversationTests: XCTestCase {
 
     func testReleasingTheConversationEndsItsCall() async throws {
         let environment = FakeEnvironment()
-        var conversation: Conversation? = Conversation(defaults: SessionOptions(), mobile: MobileOptions(), environment: environment)
+        var conversation: Conversation? = Conversation(defaults: SessionOptions(), options: ConversationOptions(), environment: environment)
         try await conversation?.startSession(auth)
         conversation = nil
         await settle()

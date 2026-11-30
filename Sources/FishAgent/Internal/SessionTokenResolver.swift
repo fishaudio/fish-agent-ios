@@ -39,7 +39,7 @@ struct SessionTokenResolver: Sendable {
     let sdkHeader: String
 
     func resolve(_ auth: SessionAuth, options: SessionOptions) async throws -> SessionToken {
-        switch auth {
+        switch auth.kind {
         case let .sessionToken(token):
             return try validate(token)
         case let .agentId(agentId):

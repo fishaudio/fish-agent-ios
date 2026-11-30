@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import FishAgent
+@_spi(Experimental) @testable import FishAgent
 
 let nowMs: Int64 = 1_795_000_000_000
 let testSDKHeader = "agent-ios/test"
@@ -257,39 +257,43 @@ final class SessionHarness {
 /// An event in the shape the shared fixtures use: the TypeScript event name and its payload.
 func fixtureForm(_ event: ConversationEvent) -> (name: String, payload: JSONValue) {
     switch event {
-    case let .connect(sessionId): return ("connect", ["sessionId": .string(sessionId)])
-    case let .disconnect(reason): return ("disconnect", ["reason": .string(reason.rawValue)])
-    case let .statusChange(status): return ("statusChange", .string(status.rawValue))
-    case let .modeChange(mode): return ("modeChange", .string(mode.rawValue))
-    case let .userTranscript(segmentId, text, isFinal):
-        return ("userTranscript", ["segmentId": .string(segmentId), "text": .string(text), "final": .bool(isFinal)])
-    case let .agentResponseDelta(segmentId, delta, text):
-        return ("agentResponseDelta", ["segmentId": .string(segmentId), "delta": .string(delta), "text": .string(text)])
-    case let .agentResponse(segmentId, text):
-        return ("agentResponse", ["segmentId": .string(segmentId), "text": .string(text)])
-    case let .message(role, text): return ("message", ["role": .string(role.rawValue), "text": .string(text)])
-    case let .toolCallStarted(event):
+    case let event as ConversationEvent.Connect: return ("connect", ["sessionId": .string(event.sessionId)])
+    case let event as ConversationEvent.Disconnect: return ("disconnect", ["reason": .string(event.reason.rawValue)])
+    case let event as ConversationEvent.StatusChange: return ("statusChange", .string(event.status.rawValue))
+    case let event as ConversationEvent.ModeChange: return ("modeChange", .string(event.mode.rawValue))
+    case let event as ConversationEvent.UserTranscript:
+        return ("userTranscript", ["segmentId": .string(event.segmentId), "text": .string(event.text), "final": .bool(event.isFinal)])
+    case let event as ConversationEvent.AgentResponseDelta:
+        return ("agentResponseDelta", ["segmentId": .string(event.segmentId), "delta": .string(event.delta), "text": .string(event.text)])
+    case let event as ConversationEvent.AgentResponse:
+        return ("agentResponse", ["segmentId": .string(event.segmentId), "text": .string(event.text)])
+    case let event as ConversationEvent.Message:
+        return ("message", ["role": .string(event.role.rawValue), "text": .string(event.text)])
+    case let event as ConversationEvent.ToolCallStarted:
         return ("toolCallStarted", [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),
             "input": .string(event.input), "inputTruncated": .bool(event.inputTruncated),
         ])
-    case let .toolCallCompleted(event):
+    case let event as ConversationEvent.ToolCallCompleted:
         return ("toolCallCompleted", [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),
             "output": .string(event.output), "outputTruncated": .bool(event.outputTruncated),
         ])
-    case let .toolCallFailed(event):
+    case let event as ConversationEvent.ToolCallFailed:
         var payload: [String: JSONValue] = [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),
             "error": .string(event.error),
         ]
         if let status = event.httpStatus { payload["httpStatus"] = .number(Double(status)) }
         return ("toolCallFailed", .object(payload))
-    case let .error(error):
-        var payload: [String: JSONValue] = ["code": .string(error.code.rawValue)]
-        if let stage = error.stage { payload["stage"] = .string(stage.rawValue) }
-        if let recovered = error.recovered { payload["recovered"] = .bool(recovered) }
+    case let event as ConversationEvent.Error:
+        var payload: [String: JSONValue] = ["code": .string(event.error.code.rawValue)]
+        if let stage = event.error.stage { payload["stage"] = .string(stage.rawValue) }
+        if let recovered = event.error.recovered { payload["recovered"] = .bool(recovered) }
         return ("error", .object(payload))
+    default:
+        // A new kind of event has to be given its fixture form here.
+        fatalError("No fixture form for \(event)")
     }
 }
 

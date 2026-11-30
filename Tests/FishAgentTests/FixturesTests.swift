@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import FishAgent
+@_spi(Experimental) @testable import FishAgent
 
 /// Runs the conformance fixtures in Fixtures/ (copied from fish-agent-sdk's
 /// packages/protocol/fixtures by scripts/sync-fixtures.sh), the same files
@@ -379,7 +379,7 @@ final class FixturesTests: XCTestCase {
             await harness.scheduler.advance(by: pastEveryTimeoutMs)
 
             let errorCodes: [String] = harness.takeEvents().compactMap {
-                if case let .error(error) = $0 { return error.code.rawValue }
+                if let event = $0 as? ConversationEvent.Error { return event.error.code.rawValue }
                 return nil
             }
             try checkEqual(expected["errorCode"]?.stringValue.map { [$0] } ?? [], errorCodes, "error codes")
