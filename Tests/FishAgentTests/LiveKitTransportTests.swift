@@ -17,11 +17,18 @@ final class FakeRoomAdapter: RoomAdapter {
     var micError: Error?
     /// The state `connect` leaves the room in. iOS returns connected; Android returns while still connecting.
     var stateAfterConnect: RoomState = .connected
+    /// When set, `connect` stays on its way until the room is left, and then fails.
+    var holdConnect = false
+    private var connectGate: CheckedContinuation<Void, Never>?
 
     func remoteParticipantAttributes() -> [[String: String]] { remoteAttributes }
 
     func connect(url _: String, token _: String) async throws {
         commands.append("connect")
+        if holdConnect {
+            await withCheckedContinuation { connectGate = $0 }
+            throw TestError("left while joining")
+        }
         if let connectError { throw connectError }
         state = stateAfterConnect
     }
@@ -29,6 +36,8 @@ final class FakeRoomAdapter: RoomAdapter {
     func disconnect() async {
         commands.append("disconnect")
         state = .disconnected
+        connectGate?.resume()
+        connectGate = nil
     }
 
     func setLocalAttributes(_ attributes: [String: String]) async throws {
@@ -435,6 +444,28 @@ final class LiveKitTransportTests: XCTestCase {
         try await withoutMic.session.setMicMuted(false)
         XCTAssertEqual(withoutMic.room.commands.last, "mic true")
         XCTAssertFalse(withoutMic.session.micMuted)
+    }
+
+    func testAStartThatIsHungUpOnWhileJoiningLeavesTheRoomAndNeverCapturesTheMicrophone() async {
+        let harness = StackHarness()
+        harness.room.holdConnect = true
+        let start = Task { try await harness.start() }
+        await settle()
+        start.cancel()
+        let result = await start.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "got \($0)") }
+        XCTAssertTrue(harness.room.commands.contains("disconnect"), "the room is left, so the join ends")
+        XCTAssertFalse(harness.room.commands.contains("mic true"))
+    }
+
+    func testAStartThatIsHungUpOnOnceTheRoomIsJoinedDoesNotCaptureTheMicrophone() async {
+        let harness = StackHarness()
+        // Cancelled before it runs: the room joins at once, and the check comes before the microphone.
+        let start = Task { try await harness.start() }
+        start.cancel()
+        let result = await start.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "got \($0)") }
+        XCTAssertFalse(harness.room.commands.contains("mic true"))
     }
 
     func testAMicrophoneFailureDuringConnectFailsTheStartAndLeavesTheRoom() async {

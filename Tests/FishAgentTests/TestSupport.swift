@@ -89,7 +89,7 @@ final class FakeTransport: Transport {
     var micError: Error?
     var disconnectError: Error?
     var disconnectCalls = 0
-    /// When set, `connect` waits until it is resumed.
+    /// When set, `connect` waits until it is resumed, or until its task is cancelled.
     var connectGate: CheckedContinuation<Void, Never>?
     var holdConnect = false
     /// When set, `disconnect` waits until it is resumed.
@@ -97,13 +97,20 @@ final class FakeTransport: Transport {
     var disconnectGate: CheckedContinuation<Void, Never>?
     /// Fails the next `sendFailures` sends, then delivers normally.
     var sendFailures = 0
+    /// When set, a send never returns, as on a connection that is being restored.
+    var holdSends = false
 
     func connect(sessionToken: SessionToken, delegate: TransportDelegate, microphone: Bool) async throws {
         self.delegate = delegate
         strongDelegate = delegate
         connectedWithMicrophone = microphone
         if holdConnect {
-            await withCheckedContinuation { connectGate = $0 }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { connectGate = $0 }
+            } onCancel: {
+                Task { @MainActor in self.releaseConnect() }
+            }
+            try Task.checkCancellation()
         }
         if let connectError { throw connectError }
     }
@@ -134,6 +141,9 @@ final class FakeTransport: Transport {
     }
 
     func sendClientEvent(_ message: JSONValue) async throws {
+        if holdSends {
+            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+        }
         if sendFailures > 0 {
             sendFailures -= 1
             throw TestError("send failed")
@@ -168,14 +178,18 @@ final class FakeHTTP: HTTPClient, @unchecked Sendable {
     private let status: Int
     private let body: Data
     private let networkError: Bool
+    /// The request stays on its way until its task is cancelled, and then fails the way `URLSession` does.
+    private let hold: Bool
     private let lock = NSLock()
     private var captured: [CapturedRequest] = []
 
     init(
         status: Int = 201,
         body: String = #"{"transport":"livekit","session_id":"sess-http","livekit_url":"wss://x","token":"t"}"#,
-        networkError: Bool = false
+        networkError: Bool = false,
+        hold: Bool = false
     ) {
+        self.hold = hold
         self.status = status
         self.body = Data(body.utf8)
         self.networkError = networkError
@@ -187,6 +201,10 @@ final class FakeHTTP: HTTPClient, @unchecked Sendable {
 
     func post(url: URL, headers: [String: String], body: Data) async throws -> HTTPResponse {
         lock.withLock { captured.append(CapturedRequest(url: url, headers: headers, body: body)) }
+        if hold {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            throw URLError(.cancelled)
+        }
         if networkError { throw URLError(.cannotConnectToHost) }
         return HTTPResponse(status: status, body: self.body)
     }

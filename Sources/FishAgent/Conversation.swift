@@ -83,7 +83,8 @@ public final class Conversation: ObservableObject {
 
     deinit {
         // Releasing the conversation ends its call. Best effort: call endSession() to wait for it.
-        // The event streams end by themselves: their continuations go away with this object.
+        // A stream does not end because its continuation goes away, so each one is ended here.
+        for stream in streams.values { stream.finish() }
         let session = session
         let environment = environment
         let id = ObjectIdentifier(self)
@@ -159,7 +160,10 @@ public final class Conversation: ObservableObject {
             do {
                 outcome = .success(try await self.runStart(pending, auth, finalOptions))
             } catch {
-                outcome = .failure(error)
+                // A start that was hung up on ends as a cancellation, whatever
+                // it was doing: a cancelled session request fails with a
+                // network error, which is not what happened.
+                outcome = .failure(pending.cancelled ? CancellationError() : error)
             }
             pending.result = outcome
             let waiters = pending.waiters
@@ -206,6 +210,7 @@ public final class Conversation: ObservableObject {
                 if pending.cancelled { throw CancellationError() }
             }
             platformOwner = pending
+            environment.callWillStart()
             environment.applyAudioOutput(audioOutput, callActive: false)
             let started = try await AgentSession.start(
                 auth,
@@ -298,16 +303,21 @@ public final class Conversation: ObservableObject {
     // MARK: - Ending
 
     /// Hangs up. Safe to call at any time, also while a call is still starting:
-    /// that start then fails with `CancellationError` and its session, if one
-    /// was created, is closed. Does nothing when there is no call.
+    /// that start stops where it is, before the microphone is captured if it
+    /// had not got that far, and fails with `CancellationError`. Its session,
+    /// if one was created, is closed. Does nothing when there is no call.
     public func endSession() async throws {
         let pending = starting
         let current = liveSession
+        // The call this hangup is for. Read now: by the time the hangup is
+        // done, the next call may have taken its place.
+        let owner = sessionStart
         if let pending {
             pending.cancelled = true
+            pending.task?.cancel()
             status = .ended
         }
-        defer { if let sessionStart { releasePlatform(sessionStart) } }
+        defer { if let owner { releasePlatform(owner) } }
         do {
             try await current?.end()
         } catch {

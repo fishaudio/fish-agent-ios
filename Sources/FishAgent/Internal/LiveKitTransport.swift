@@ -63,13 +63,23 @@ final class LiveKitTransport: Transport, RoomListener {
         self.delegate = delegate
         room.listener = self
         do {
-            try await room.connect(url: url, token: token)
+            // A hangup cancels the start. Leaving the room ends a join that
+            // does not notice the cancellation by itself.
+            try await withTaskCancellationHandler {
+                try await room.connect(url: url, token: token)
+            } onCancel: { [room] in
+                Task { @MainActor in await room.disconnect() }
+            }
             try await waitUntilConnected()
+            // Before the microphone: a start that was hung up on must not capture it.
+            try Task.checkCancellation()
         } catch let error as FishAgentError {
             throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            // A join that was ended by the hangup fails with whatever the room says about that.
+            if Task.isCancelled { throw CancellationError() }
             throw FishAgentError(.connectionFailed, "Could not establish the realtime session", underlyingError: error)
         }
 

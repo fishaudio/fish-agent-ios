@@ -13,6 +13,11 @@ let agentReadyFallbackMs = 8000
 /// that never lands, end locally with the announced reason.
 let sessionEndedGraceMs = 10000
 
+/// How long a hangup waits for its goodbye to be sent. While the connection is
+/// being restored a send can wait for seconds; the participant leaving is the
+/// runtime's fallback.
+let hangupSendTimeoutMs = 2000
+
 let sdkLog = Logger(subsystem: "audio.fish.agent", category: "FishAgent")
 
 /// Everything a session needs from outside itself. Tests replace all of it.
@@ -86,6 +91,8 @@ final class AgentSession: TransportDelegate {
     /// Throws `FishAgentError` when the session request or the connection fails.
     static func start(_ auth: SessionAuth, options: SessionOptions, dependencies: SessionDependencies) async throws -> AgentSession {
         let sessionToken = try await dependencies.tokens.resolve(auth, options: options)
+        // A start that was hung up on during the session request joins no room.
+        try Task.checkCancellation()
         let transport = dependencies.makeTransport()
         let session = AgentSession(
             sessionId: sessionToken.sessionId,
@@ -182,12 +189,31 @@ final class AgentSession: TransportDelegate {
     private func endOnce() async throws {
         endedByClient = true
         // A graceful hangup; the participant leaving is the runtime's fallback if this is lost.
-        try? await transport.sendClientEvent(ClientMessages.userHangup)
+        await sendHangup()
         try await transport.disconnect()
         finalize(.userHangup)
     }
 
     // MARK: - Internals
+
+    /// Sends `user.hangup` and returns when it is sent, has failed, or `hangupSendTimeoutMs` have passed.
+    private func sendHangup() async {
+        final class Once { var done = false }
+        let once = Once()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let finish: @MainActor () -> Void = {
+                guard !once.done else { return }
+                once.done = true
+                continuation.resume()
+            }
+            let limit = scheduler.schedule(afterMilliseconds: hangupSendTimeoutMs, finish)
+            Task { @MainActor [transport] in
+                try? await transport.sendClientEvent(ClientMessages.userHangup)
+                limit.cancel()
+                finish()
+            }
+        }
+    }
 
     private func emit(_ event: ConversationEvent) {
         onEvent(event)
