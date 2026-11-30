@@ -19,7 +19,15 @@ final class FakeRoomAdapter: RoomAdapter {
     var stateAfterConnect: RoomState = .connected
     /// When set, `connect` stays on its way until the room is left, and then fails.
     var holdConnect = false
+    /// With `holdConnect`: leaving the room does not end the join either, as
+    /// seen with LiveKit on an iPhone. It ends when `finishHeldConnect` is called.
+    var connectIgnoresDisconnect = false
     private var connectGate: CheckedContinuation<Void, Never>?
+
+    func finishHeldConnect() {
+        connectGate?.resume()
+        connectGate = nil
+    }
 
     func remoteParticipantAttributes() -> [[String: String]] { remoteAttributes }
 
@@ -36,8 +44,7 @@ final class FakeRoomAdapter: RoomAdapter {
     func disconnect() async {
         commands.append("disconnect")
         state = .disconnected
-        connectGate?.resume()
-        connectGate = nil
+        if !connectIgnoresDisconnect { finishHeldConnect() }
     }
 
     func setLocalAttributes(_ attributes: [String: String]) async throws {
@@ -453,6 +460,25 @@ final class LiveKitTransportTests: XCTestCase {
         let result = await start.result
         XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "got \($0)") }
         XCTAssertTrue(harness.room.commands.contains("disconnect"), "the room is left, so the join ends")
+        XCTAssertFalse(harness.room.commands.contains("mic true"))
+    }
+
+    func testAHangupDoesNotWaitForAJoinThatWillNotStop() async {
+        let harness = StackHarness()
+        harness.room.holdConnect = true
+        harness.room.connectIgnoresDisconnect = true
+        let start = Task { try await harness.start() }
+        await settle()
+        start.cancel()
+        // The join is still running. The start is over anyway.
+        let result = await start.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "got \($0)") }
+        let leftSoFar = harness.room.commands.filter { $0 == "disconnect" }.count
+
+        // When the abandoned join does come to an end, the room is left once more, in case it got in.
+        harness.room.finishHeldConnect()
+        await settle()
+        XCTAssertGreaterThan(harness.room.commands.filter { $0 == "disconnect" }.count, leftSoFar)
         XCTAssertFalse(harness.room.commands.contains("mic true"))
     }
 
