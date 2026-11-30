@@ -19,7 +19,7 @@ Add the package in Xcode (File › Add Package Dependencies) with the repository
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/fishaudio/fish-agent-ios.git", from: "0.1.0"),
+    .package(url: "https://github.com/fishaudio/fish-agent-ios.git", from: "1.0.0"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "FishAgent", package: "fish-agent-ios")]),
