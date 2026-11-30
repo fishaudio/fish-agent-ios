@@ -63,13 +63,7 @@ final class LiveKitTransport: Transport, RoomListener {
         self.delegate = delegate
         room.listener = self
         do {
-            // A hangup cancels the start. Leaving the room ends a join that
-            // does not notice the cancellation by itself.
-            try await withTaskCancellationHandler {
-                try await room.connect(url: url, token: token)
-            } onCancel: { [room] in
-                Task { @MainActor in await room.disconnect() }
-            }
+            try await join(url: url, token: token)
             try await waitUntilConnected()
             // Before the microphone: a start that was hung up on must not capture it.
             try Task.checkCancellation()
@@ -93,6 +87,53 @@ final class LiveKitTransport: Transport, RoomListener {
         if microphone {
             try await room.setMicrophoneEnabled(true)
             sdkLog.debug("microphone published")
+        }
+    }
+
+    /// Joins the room, and stops waiting for it the moment the start is
+    /// cancelled (a hangup). On an iPhone, LiveKit's join went on for 15
+    /// seconds after it was cancelled and the room was told to disconnect, so
+    /// the join is not a child of the caller: an abandoned one runs out by
+    /// itself, and the room is left again once it has, in case it got in.
+    private func join(url: String, token: String) async throws {
+        @MainActor final class Outcome {
+            var result: Result<Void, Error>?
+            var waiter: CheckedContinuation<Void, Error>?
+
+            /// True for the first result only. A second one changes nothing.
+            func settle(_ result: Result<Void, Error>) -> Bool {
+                guard self.result == nil else { return false }
+                self.result = result
+                waiter?.resume(with: result)
+                waiter = nil
+                return true
+            }
+        }
+        let outcome = Outcome()
+        let joining = Task { @MainActor [room] in
+            let result: Result<Void, Error>
+            do {
+                try await room.connect(url: url, token: token)
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            if !outcome.settle(result) { await room.disconnect() }
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if let result = outcome.result {
+                    continuation.resume(with: result)
+                } else {
+                    outcome.waiter = continuation
+                }
+            }
+        } onCancel: { [room] in
+            Task { @MainActor in
+                guard outcome.settle(.failure(CancellationError())) else { return }
+                joining.cancel()
+                await room.disconnect()
+            }
         }
     }
 

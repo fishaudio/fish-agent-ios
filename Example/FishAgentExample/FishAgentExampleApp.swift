@@ -114,6 +114,7 @@ struct CallScreen: View {
                 try await conversation.startSession(.sessionToken(token)) { $0.microphone = microphone }
             } catch is CancellationError {
                 // Hung up while the call was starting. Nothing to show.
+                log("start.cancelled")
             } catch let error as FishAgentError {
                 show(error)
             } catch {
@@ -147,6 +148,7 @@ struct CallScreen: View {
         Task {
             do {
                 try await conversation.endSession()
+                log("hangup.done")
             } catch {
                 show(error.localizedDescription)
             }
