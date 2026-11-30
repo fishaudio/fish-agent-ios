@@ -19,7 +19,7 @@ try await conversation.startSession(.sessionToken(token))
 In Xcode, File › Add Package Dependencies, with `https://github.com/fishaudio/fish-agent-ios.git`. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/fishaudio/fish-agent-ios.git", from: "0.1.0"),
+.package(url: "https://github.com/fishaudio/fish-agent-ios.git", from: "1.0.0"),
 ```
 
 - **Docs:** [`docs/ios.md`](docs/ios.md)
