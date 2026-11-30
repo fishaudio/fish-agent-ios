@@ -11,6 +11,8 @@ protocol ConversationEnvironment: AnyObject, Sendable {
     func requestMicrophonePermission() async -> Bool
     /// A fresh transport for one call.
     func makeTransport() -> Transport
+    /// A call is about to start and will take over the app's audio. Called once per call, before any routing.
+    func callWillStart()
     /// Routes call audio. `callActive` says whether a call is running right now.
     func applyAudioOutput(_ route: AudioOutputRoute, callActive: Bool)
     /// The call is over and its room is gone: put the app's audio back the way it was.

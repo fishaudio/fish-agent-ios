@@ -145,6 +145,19 @@ final class AgentSessionTests: XCTestCase {
 
     // MARK: - Microphone
 
+    func testAHangupDoesNotWaitForAGoodbyeThatIsNotGettingOut() async throws {
+        let harness = SessionHarness()
+        let session = try await harness.start()
+        harness.transport.holdSends = true
+        let hangup = Task { try await session.end() }
+        await settle()
+        XCTAssertEqual(harness.transport.disconnectCalls, 0, "the goodbye gets its time first")
+        await harness.scheduler.advance(by: hangupSendTimeoutMs)
+        try await hangup.value
+        XCTAssertEqual(harness.transport.disconnectCalls, 1)
+        XCTAssertEqual(session.endReason, .userHangup)
+    }
+
     func testRollsTheMutedStateBackWhenTheMicrophoneCannotBeToggled() async throws {
         let harness = SessionHarness()
         let session = try await harness.start()

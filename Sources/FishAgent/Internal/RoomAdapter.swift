@@ -39,7 +39,7 @@ protocol RoomListener: AnyObject {
 }
 
 @MainActor
-protocol RoomAdapter: AnyObject {
+protocol RoomAdapter: AnyObject, Sendable {
     var listener: RoomListener? { get set }
     /// The room's state right now. Read when a fact is handled, not cached.
     var state: RoomState { get }
