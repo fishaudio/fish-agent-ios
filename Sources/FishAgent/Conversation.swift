@@ -70,20 +70,22 @@ public final class Conversation: ObservableObject {
 
     /// - Parameters:
     ///   - defaults: options for every call. `startSession` can adjust them per call.
-    public convenience init(defaults: SessionOptions = SessionOptions(), mobile: MobileOptions = MobileOptions()) {
-        self.init(defaults: defaults, mobile: mobile, environment: AppleEnvironment())
+    ///   - options: what the phone needs around calls.
+    public convenience init(defaults: SessionOptions = SessionOptions(), options: ConversationOptions = ConversationOptions()) {
+        self.init(defaults: defaults, options: options, environment: AppleEnvironment())
     }
 
-    init(defaults: SessionOptions, mobile: MobileOptions, environment: ConversationEnvironment) {
+    init(defaults: SessionOptions, options: ConversationOptions, environment: ConversationEnvironment) {
         self.defaults = defaults
         self.environment = environment
-        audioOutput = mobile.audioOutput
+        audioOutput = options.audioOutput
         tools = defaults.clientTools
     }
 
     deinit {
         // Releasing the conversation ends its call. Best effort: call endSession() to wait for it.
-        // The event streams end by themselves: their continuations go away with this object.
+        // A stream does not end because its continuation goes away, so each one is ended here.
+        for stream in streams.values { stream.finish() }
         let session = session
         let environment = environment
         let id = ObjectIdentifier(self)
@@ -159,7 +161,10 @@ public final class Conversation: ObservableObject {
             do {
                 outcome = .success(try await self.runStart(pending, auth, finalOptions))
             } catch {
-                outcome = .failure(error)
+                // A start that was hung up on ends as a cancellation, whatever
+                // it was doing: a cancelled session request fails with a
+                // network error, which is not what happened.
+                outcome = .failure(pending.cancelled ? CancellationError() : error)
             }
             pending.result = outcome
             let waiters = pending.waiters
@@ -206,6 +211,7 @@ public final class Conversation: ObservableObject {
                 if pending.cancelled { throw CancellationError() }
             }
             platformOwner = pending
+            environment.callWillStart()
             environment.applyAudioOutput(audioOutput, callActive: false)
             let started = try await AgentSession.start(
                 auth,
@@ -252,23 +258,23 @@ public final class Conversation: ObservableObject {
         // A start that was hung up on shows nothing of what it still does.
         if pending.cancelled { return }
         switch event {
-        case let .statusChange(next):
+        case let event as ConversationEvent.StatusChange:
             // Before the session is published, an end is a failed start; runStart reports that as idle.
-            if pending.published || next != .ended {
-                status = next
+            if pending.published || event.status != .ended {
+                status = event.status
                 // A call can also end from the other side or the network.
-                if next == .ended { releasePlatform(pending) }
+                if event.status == .ended { releasePlatform(pending) }
             }
-        case let .disconnect(reason):
-            if pending.published { endReason = reason }
-        case let .modeChange(next):
-            mode = next
-        case let .userTranscript(segmentId, text, isFinal):
-            upsert(ChatMessage(id: "user-\(segmentId)", role: .user, text: text, isFinal: isFinal))
-        case let .agentResponseDelta(segmentId, _, text):
-            upsert(ChatMessage(id: "agent-\(segmentId)", role: .agent, text: text, isFinal: false))
-        case let .agentResponse(segmentId, text):
-            upsert(ChatMessage(id: "agent-\(segmentId)", role: .agent, text: text, isFinal: true))
+        case let event as ConversationEvent.Disconnect:
+            if pending.published { endReason = event.reason }
+        case let event as ConversationEvent.ModeChange:
+            mode = event.mode
+        case let event as ConversationEvent.UserTranscript:
+            upsert(ChatMessage(id: "user-\(event.segmentId)", role: .user, text: event.text, isFinal: event.isFinal))
+        case let event as ConversationEvent.AgentResponseDelta:
+            upsert(ChatMessage(id: "agent-\(event.segmentId)", role: .agent, text: event.text, isFinal: false))
+        case let event as ConversationEvent.AgentResponse:
+            upsert(ChatMessage(id: "agent-\(event.segmentId)", role: .agent, text: event.text, isFinal: true))
         default:
             break
         }
@@ -298,16 +304,21 @@ public final class Conversation: ObservableObject {
     // MARK: - Ending
 
     /// Hangs up. Safe to call at any time, also while a call is still starting:
-    /// that start then fails with `CancellationError` and its session, if one
-    /// was created, is closed. Does nothing when there is no call.
+    /// that start stops where it is, before the microphone is captured if it
+    /// had not got that far, and fails with `CancellationError`. Its session,
+    /// if one was created, is closed. Does nothing when there is no call.
     public func endSession() async throws {
         let pending = starting
         let current = liveSession
+        // The call this hangup is for. Read now: by the time the hangup is
+        // done, the next call may have taken its place.
+        let owner = sessionStart
         if let pending {
             pending.cancelled = true
+            pending.task?.cancel()
             status = .ended
         }
-        defer { if let sessionStart { releasePlatform(sessionStart) } }
+        defer { if let owner { releasePlatform(owner) } }
         do {
             try await current?.end()
         } catch {
@@ -365,8 +376,9 @@ public final class Conversation: ObservableObject {
         liveSession?.registerClientTool(name, handler: handler)
     }
 
-    /// Every transcript segment of the current or last call, in conversation order.
-    public func transcript() -> [TranscriptSegment] {
-        session?.getTranscript() ?? []
+    /// Every transcript segment of the current or last call, in conversation
+    /// order. A snapshot: later segments are not added to it.
+    public var transcript: [TranscriptSegment] {
+        session?.transcript ?? []
     }
 }

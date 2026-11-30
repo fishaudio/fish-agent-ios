@@ -16,6 +16,7 @@ final class FakeEnvironment: ConversationEnvironment {
     var nextTransport = FakeTransport()
     /// Every route applied, with whether a call was live.
     var routes: [String] = []
+    var callStarts = 0
     var callEnds = 0
 
     var transport: FakeTransport { transports[transports.count - 1] }
@@ -40,6 +41,8 @@ final class FakeEnvironment: ConversationEnvironment {
         routes.append("\(route.rawValue)\(callActive ? " live" : "")")
     }
 
+    func callWillStart() { callStarts += 1 }
+
     func callDidEnd() { callEnds += 1 }
 }
 
@@ -54,10 +57,10 @@ final class ConversationTests: XCTestCase {
     private func make(
         _ environment: FakeEnvironment? = nil,
         defaults: SessionOptions = SessionOptions(),
-        mobile: MobileOptions = MobileOptions()
+        options: ConversationOptions = ConversationOptions()
     ) -> (Conversation, FakeEnvironment) {
         let environment = environment ?? FakeEnvironment()
-        return (Conversation(defaults: defaults, mobile: mobile, environment: environment), environment)
+        return (Conversation(defaults: defaults, options: options, environment: environment), environment)
     }
 
     private func failure(_ body: () async throws -> Void) async -> Error? {
@@ -196,40 +199,61 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(conversation.sessionId, "sess-1")
     }
 
-    func testHangingUpDuringAStartCancelsItAndClosesTheLateSession() async throws {
+    func testHangingUpDuringAStartStopsItWhereItIs() async throws {
         let (conversation, environment) = make()
         environment.nextTransport.holdConnect = true
         let start = Task { try await conversation.startSession(self.auth) }
         await settle()
-        let hangup = Task { try await conversation.endSession() }
-        await settle()
+        // The join is still on its way and nobody lets it finish.
+        try await conversation.endSession()
         XCTAssertEqual(conversation.status, .ended)
-
-        environment.transport.releaseConnect()
-        try await hangup.value
         let error = await failure { _ = try await start.value }
         XCTAssertTrue(error is CancellationError)
-        XCTAssertEqual(environment.transport.disconnectCalls, 1, "the late session must be closed")
+        XCTAssertEqual(environment.transport.disconnectCalls, 1, "the room it was joining is left")
+        XCTAssertNil(conversation.sessionId)
+        XCTAssertEqual(environment.callStarts, 1)
+        XCTAssertEqual(environment.callEnds, 1)
+    }
+
+    func testAStartThatFinishesJustAsTheUserHangsUpIsClosed() async throws {
+        let (conversation, environment) = make()
+        environment.nextTransport.holdConnect = true
+        let start = Task { try await conversation.startSession(self.auth) }
+        await settle()
+        // The join completes in the same moment: the session exists, and must not be left running.
+        environment.transport.releaseConnect()
+        try await conversation.endSession()
+        let error = await failure { _ = try await start.value }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertEqual(environment.transport.disconnectCalls, 1)
         XCTAssertEqual(conversation.status, .ended)
         XCTAssertNil(conversation.sessionId)
         XCTAssertEqual(environment.callEnds, 1)
     }
 
-    func testAStartRightAfterHangingUpOnAStartWaitsForItAndThenConnects() async throws {
+    func testHangingUpDuringTheSessionRequestEndsAsACancellationAndJoinsNoRoom() async throws {
+        let http = FakeHTTP(hold: true)
+        let (conversation, environment) = make(FakeEnvironment(http: http))
+        let start = Task { try await conversation.startSession(.agentId("agent-1")) }
+        await settle()
+        XCTAssertEqual(http.requests.count, 1)
+        try await conversation.endSession()
+        let error = await failure { _ = try await start.value }
+        // Not session_request_failed: the request was cancelled, the endpoint was not unreachable.
+        XCTAssertTrue(error is CancellationError, "got \(String(describing: error))")
+        XCTAssertTrue(environment.transports.isEmpty)
+        XCTAssertEqual(conversation.status, .ended)
+    }
+
+    func testAStartRightAfterHangingUpOnAStartGetsAConnectionOfItsOwn() async throws {
         let (conversation, environment) = make()
         environment.nextTransport.holdConnect = true
         let first = Task { try await conversation.startSession(self.auth) }
         await settle()
         let firstTransport = environment.transport
         let hangup = Task { try await conversation.endSession() }
-        await settle()
         // Not awaited: the user taps call again at once.
         let second = Task { try await conversation.startSession(self.auth) }
-        await settle()
-        XCTAssertEqual(environment.transports.count, 1, "the new call waits for the old start to finish")
-        XCTAssertEqual(conversation.status, .connecting)
-
-        firstTransport.releaseConnect()
         let id = try await second.value
         try await hangup.value
         XCTAssertEqual(id, "sess-1")
@@ -238,8 +262,10 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(environment.transports.count, 2)
         XCTAssertEqual(conversation.status, .connected)
         XCTAssertEqual(firstTransport.disconnectCalls, 1)
-        // The audio now belongs to the second call: the first start's release did not take it away after.
+        // The audio belongs to the second call: neither the first start's release nor the hangup took it away.
         XCTAssertEqual(environment.routes.last, "auto live")
+        XCTAssertEqual(environment.callStarts, 2)
+        XCTAssertEqual(environment.callEnds, 1)
     }
 
     func testACancelledCallerStopsWaitingButTheCallStillStarts() async throws {
@@ -265,7 +291,7 @@ final class ConversationTests: XCTestCase {
         try await first.startSession(auth)
 
         let error = await failure { try await second.startSession(self.auth) }
-        guard case .callAlreadyActive? = error as? ConversationUsageError else { return XCTFail("got \(String(describing: error))") }
+        XCTAssertEqual(error as? ConversationUsageError, .callAlreadyActive)
         XCTAssertTrue(secondEnvironment.transports.isEmpty)
         XCTAssertEqual(second.status, .idle)
 
@@ -331,7 +357,7 @@ final class ConversationTests: XCTestCase {
 
         try await conversation.endSession()
         XCTAssertEqual(conversation.messages, expected)
-        XCTAssertEqual(conversation.transcript().count, 2)
+        XCTAssertEqual(conversation.transcript.count, 2)
 
         try await conversation.startSession(auth)
         XCTAssertTrue(conversation.messages.isEmpty)
@@ -389,7 +415,7 @@ final class ConversationTests: XCTestCase {
     // MARK: - Audio route and tools
 
     func testTheAudioRouteAppliesToTheCallAndIsKeptForTheNextOne() async throws {
-        let (conversation, environment) = make(mobile: MobileOptions(audioOutput: .speaker))
+        let (conversation, environment) = make(options: ConversationOptions(audioOutput: .speaker))
         XCTAssertEqual(conversation.audioOutput, .speaker)
         conversation.setAudioOutput(.earpiece)
         XCTAssertEqual(conversation.audioOutput, .earpiece)
@@ -434,9 +460,29 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(results(environment.transport), ["per call", "defaults"], "per-call tools win")
     }
 
+    func testReleasingTheConversationEndsItsEventStreams() async throws {
+        var conversation: Conversation? = Conversation(defaults: SessionOptions(), options: ConversationOptions(), environment: FakeEnvironment())
+        let stream = conversation!.events()
+        let reader = Task { @MainActor in
+            for await _ in stream {}
+            return true
+        }
+        await settle()
+        conversation = nil
+        let finished = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await reader.value }
+            group.addTask { try? await Task.sleep(nanoseconds: 2_000_000_000); return false }
+            let first = await group.next()!
+            group.cancelAll()
+            return first
+        }
+        XCTAssertTrue(finished, "a reader of the stream must not wait for good")
+        reader.cancel()
+    }
+
     func testReleasingTheConversationEndsItsCall() async throws {
         let environment = FakeEnvironment()
-        var conversation: Conversation? = Conversation(defaults: SessionOptions(), mobile: MobileOptions(), environment: environment)
+        var conversation: Conversation? = Conversation(defaults: SessionOptions(), options: ConversationOptions(), environment: environment)
         try await conversation?.startSession(auth)
         conversation = nil
         await settle()

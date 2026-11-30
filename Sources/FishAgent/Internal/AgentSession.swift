@@ -13,6 +13,11 @@ let agentReadyFallbackMs = 8000
 /// that never lands, end locally with the announced reason.
 let sessionEndedGraceMs = 10000
 
+/// How long a hangup waits for its goodbye to be sent. While the connection is
+/// being restored a send can wait for seconds; the participant leaving is the
+/// runtime's fallback.
+let hangupSendTimeoutMs = 2000
+
 let sdkLog = Logger(subsystem: "audio.fish.agent", category: "FishAgent")
 
 /// Everything a session needs from outside itself. Tests replace all of it.
@@ -49,7 +54,8 @@ final class AgentSession: TransportDelegate {
 
     /// Text already delivered per agent segment, to work out deltas from full-text updates.
     private var agentSegments: [String: String] = [:]
-    private var transcript: [TranscriptSegment] = []
+    /// Every transcript segment so far, in conversation order.
+    private(set) var transcript: [TranscriptSegment] = []
     private var transcriptIndex: [String: Int] = [:]
     private var typedMessageCount = 0
 
@@ -77,15 +83,14 @@ final class AgentSession: TransportDelegate {
 
     var isSpeaking: Bool { mode == .speaking }
 
-    /// Every transcript segment so far, in conversation order.
-    func getTranscript() -> [TranscriptSegment] { transcript }
-
     // MARK: - Starting
 
     /// Gets a session token if needed, connects and hands back a live session.
     /// Throws `FishAgentError` when the session request or the connection fails.
     static func start(_ auth: SessionAuth, options: SessionOptions, dependencies: SessionDependencies) async throws -> AgentSession {
         let sessionToken = try await dependencies.tokens.resolve(auth, options: options)
+        // A start that was hung up on during the session request joins no room.
+        try Task.checkCancellation()
         let transport = dependencies.makeTransport()
         let session = AgentSession(
             sessionId: sessionToken.sessionId,
@@ -99,7 +104,7 @@ final class AgentSession: TransportDelegate {
             fallbackTimeoutMs: Int((options.clientToolTimeout * 1000).rounded()),
             scheduler: dependencies.scheduler,
             send: { [transport] message in try await transport.sendClientEvent(message) },
-            onError: { [weak session] error in session?.emit(.error(error)) }
+            onError: { [weak session] error in session?.emit(ConversationEvent.Error(error: error)) }
         )
 
         do {
@@ -116,7 +121,7 @@ final class AgentSession: TransportDelegate {
 
         if session.status == .connecting {
             session.setStatus(.connected)
-            session.emit(.connect(sessionId: session.sessionId))
+            session.emit(ConversationEvent.Connect(sessionId: session.sessionId))
         }
         if !session.agentJoined, session.status == .connected {
             session.joinTimer = session.scheduler.schedule(afterMilliseconds: agentJoinTimeoutMs) { [weak session] in
@@ -182,12 +187,31 @@ final class AgentSession: TransportDelegate {
     private func endOnce() async throws {
         endedByClient = true
         // A graceful hangup; the participant leaving is the runtime's fallback if this is lost.
-        try? await transport.sendClientEvent(ClientMessages.userHangup)
+        await sendHangup()
         try await transport.disconnect()
         finalize(.userHangup)
     }
 
     // MARK: - Internals
+
+    /// Sends `user.hangup` and returns when it is sent, has failed, or `hangupSendTimeoutMs` have passed.
+    private func sendHangup() async {
+        final class Once { var done = false }
+        let once = Once()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let finish: @MainActor () -> Void = {
+                guard !once.done else { return }
+                once.done = true
+                continuation.resume()
+            }
+            let limit = scheduler.schedule(afterMilliseconds: hangupSendTimeoutMs, finish)
+            Task { @MainActor [transport] in
+                try? await transport.sendClientEvent(ClientMessages.userHangup)
+                limit.cancel()
+                finish()
+            }
+        }
+    }
 
     private func emit(_ event: ConversationEvent) {
         onEvent(event)
@@ -203,7 +227,7 @@ final class AgentSession: TransportDelegate {
                 do {
                     try await self.transport.sendClientEvent(next)
                 } catch {
-                    self.emit(.error(FishAgentError(.connectionFailed, "Failed to send to the agent", underlyingError: error)))
+                    self.emit(ConversationEvent.Error(error: FishAgentError(.connectionFailed, "Failed to send to the agent", underlyingError: error)))
                 }
             }
             self.draining = false
@@ -213,13 +237,13 @@ final class AgentSession: TransportDelegate {
     private func setStatus(_ next: ConversationStatus) {
         guard status != next else { return }
         status = next
-        emit(.statusChange(next))
+        emit(ConversationEvent.StatusChange(status: next))
     }
 
     private func setMode(_ next: AgentMode) {
         guard mode != next else { return }
         mode = next
-        emit(.modeChange(next))
+        emit(ConversationEvent.ModeChange(mode: next))
     }
 
     private func handleAgentPresent() {
@@ -255,7 +279,7 @@ final class AgentSession: TransportDelegate {
 
     private func abandonAgentWait() {
         guard status != .ended, !agentPresent, !agentJoined else { return }
-        emit(.error(FishAgentError(.connectionFailed, "The agent did not join the session")))
+        emit(ConversationEvent.Error(error: FishAgentError(.connectionFailed, "The agent did not join the session")))
         disconnectQuietly()
         finalize(.connectionLost)
     }
@@ -273,7 +297,7 @@ final class AgentSession: TransportDelegate {
         tools.stop()
         endReason = reason
         setStatus(.ended)
-        emit(.disconnect(reason: reason))
+        emit(ConversationEvent.Disconnect(reason: reason))
     }
 
     private func handleSessionEnded(_ reason: String?) {
@@ -314,8 +338,8 @@ final class AgentSession: TransportDelegate {
         typedMessageCount += 1
         let segmentId = "typed_\(typedMessageCount)"
         recordSegment(role: .user, segmentId: segmentId, text: text, isFinal: true)
-        emit(.userTranscript(segmentId: segmentId, text: text, isFinal: true))
-        emit(.message(role: .user, text: text))
+        emit(ConversationEvent.UserTranscript(segmentId: segmentId, text: text, isFinal: true))
+        emit(ConversationEvent.Message(role: .user, text: text))
     }
 
     // MARK: - TransportDelegate
@@ -361,8 +385,8 @@ final class AgentSession: TransportDelegate {
     func transportDidReceiveTranscription(_ update: TranscriptionSegmentUpdate) {
         if update.role == .user {
             recordSegment(role: .user, segmentId: update.segmentId, text: update.text, isFinal: update.isFinal)
-            emit(.userTranscript(segmentId: update.segmentId, text: update.text, isFinal: update.isFinal))
-            if update.isFinal { emit(.message(role: .user, text: update.text)) }
+            emit(ConversationEvent.UserTranscript(segmentId: update.segmentId, text: update.text, isFinal: update.isFinal))
+            if update.isFinal { emit(ConversationEvent.Message(role: .user, text: update.text)) }
             return
         }
         // Agent text follows playback, so streaming text means the agent is
@@ -373,12 +397,12 @@ final class AgentSession: TransportDelegate {
         let delta = update.text.hasPrefix(previous) ? String(update.text.dropFirst(previous.count)) : update.text
         agentSegments[update.segmentId] = update.text
         if !delta.isEmpty {
-            emit(.agentResponseDelta(segmentId: update.segmentId, delta: delta, text: update.text))
+            emit(ConversationEvent.AgentResponseDelta(segmentId: update.segmentId, delta: delta, text: update.text))
         }
         if update.isFinal {
             agentSegments[update.segmentId] = nil
-            emit(.agentResponse(segmentId: update.segmentId, text: update.text))
-            emit(.message(role: .agent, text: update.text))
+            emit(ConversationEvent.AgentResponse(segmentId: update.segmentId, text: update.text))
+            emit(ConversationEvent.Message(role: .agent, text: update.text))
         }
     }
 
@@ -399,33 +423,33 @@ final class AgentSession: TransportDelegate {
         case "tool.started":
             guard let callId = message["callId"]?.stringValue else { return dropped(message, missing: "callId") }
             guard let toolName = message["toolName"]?.stringValue else { return dropped(message, missing: "toolName") }
-            emit(.toolCallStarted(ToolCallStarted(
+            emit(ConversationEvent.ToolCallStarted(
                 callId: callId,
                 toolName: toolName,
                 source: toolSource(message),
                 input: message["input"]?.stringValue ?? "",
                 inputTruncated: message["inputTruncated"]?.boolValue == true
-            )))
+            ))
         case "tool.completed":
             guard let callId = message["callId"]?.stringValue else { return dropped(message, missing: "callId") }
             guard let toolName = message["toolName"]?.stringValue else { return dropped(message, missing: "toolName") }
-            emit(.toolCallCompleted(ToolCallCompleted(
+            emit(ConversationEvent.ToolCallCompleted(
                 callId: callId,
                 toolName: toolName,
                 source: toolSource(message),
                 output: message["output"]?.stringValue ?? "",
                 outputTruncated: message["outputTruncated"]?.boolValue == true
-            )))
+            ))
         case "tool.failed":
             guard let callId = message["callId"]?.stringValue else { return dropped(message, missing: "callId") }
             guard let toolName = message["toolName"]?.stringValue else { return dropped(message, missing: "toolName") }
-            emit(.toolCallFailed(ToolCallFailed(
+            emit(ConversationEvent.ToolCallFailed(
                 callId: callId,
                 toolName: toolName,
                 source: toolSource(message),
                 error: message["error"]?.stringValue ?? "",
                 httpStatus: message["httpStatus"]?.numberValue.map { Int($0) }
-            )))
+            ))
         case "session.ended":
             handleSessionEnded(message["reason"]?.stringValue)
         case "error":
@@ -433,10 +457,10 @@ final class AgentSession: TransportDelegate {
             let provider = message["code"]?.stringValue == "provider_error"
             let recovered = message["recovered"]?.boolValue
             let base = provider ? "An upstream provider failed during the session" : "The agent runtime hit an internal error"
-            emit(.error(FishAgentError(
+            emit(ConversationEvent.Error(error: FishAgentError(
                 provider ? .providerError : .internalError,
                 recovered == true ? "\(base), the agent is retrying this turn" : base,
-                stage: message["stage"]?.stringValue.flatMap(FishAgentError.Stage.init(rawValue:)),
+                stage: FishAgentError.Stage.known(message["stage"]?.stringValue),
                 recovered: recovered
             )))
         default:

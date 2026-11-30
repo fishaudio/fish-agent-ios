@@ -1,4 +1,7 @@
-import FishAgent
+// `origin`, for a public agent that restricts origins, is experimental and
+// only visible with this spelling of the import. An app that does not use it
+// writes `import FishAgent`.
+@_spi(Experimental) import FishAgent
 import SwiftUI
 
 @main
@@ -58,8 +61,8 @@ struct CallScreen: View {
                 Button(conversation.micMuted ? "Unmute" : "Mute") { setMuted(!conversation.micMuted) }
                     .disabled(!isLive)
                 Button("Audio: \(conversation.audioOutput.rawValue)") {
-                    let routes = AudioOutputRoute.allCases
-                    let next = routes[(routes.firstIndex(of: conversation.audioOutput)! + 1) % routes.count]
+                    let routes: [AudioOutputRoute] = [.auto, .speaker, .earpiece]
+                    let next = routes[((routes.firstIndex(of: conversation.audioOutput) ?? -1) + 1) % routes.count]
                     conversation.setAudioOutput(next)
                 }
             }
@@ -111,6 +114,7 @@ struct CallScreen: View {
                 try await conversation.startSession(.sessionToken(token)) { $0.microphone = microphone }
             } catch is CancellationError {
                 // Hung up while the call was starting. Nothing to show.
+                log("start.cancelled")
             } catch let error as FishAgentError {
                 show(error)
             } catch {
@@ -144,9 +148,25 @@ struct CallScreen: View {
         Task {
             do {
                 try await conversation.endSession()
+                log("hangup.done")
             } catch {
                 show(error.localizedDescription)
             }
+        }
+    }
+
+    /// Hangs up and calls again at once, as a user who taps twice does. The
+    /// token is fetched first so nothing sits between the two.
+    private func restartCall() async {
+        do {
+            let token = try await fetchSessionToken()
+            try await conversation.endSession()
+            try await conversation.startSession(.sessionToken(token))
+        } catch is CancellationError {
+        } catch let error as FishAgentError {
+            show(error)
+        } catch {
+            show(error.localizedDescription)
         }
     }
 
@@ -189,17 +209,19 @@ struct CallScreen: View {
 
     private func watchEvents() async {
         for await event in conversation.events() {
+            // Each kind of event is a type. New kinds arrive in minor releases, so there is always a `default`.
             switch event {
-            // A failure that does not end the call. The end of a call arrives as disconnect.
-            case let .error(error):
-                log("error code=\(error.code.rawValue) recovered=\(String(describing: error.recovered))")
-                if error.recovered != true { show("\(error.code.rawValue): \(error.message)") }
-            case let .message(role, text): log("message role=\(role.rawValue) text=\(text)")
-            case let .connect(sessionId): log("connect sessionId=\(sessionId)")
-            case let .disconnect(reason): log("disconnect reason=\(reason.rawValue)")
-            case let .toolCallStarted(call): log("tool.started tool=\(call.toolName) source=\(call.source.rawValue)")
-            case let .toolCallCompleted(call): log("tool.completed tool=\(call.toolName) output=\(call.output)")
-            case let .toolCallFailed(call): log("tool.failed tool=\(call.toolName) error=\(call.error)")
+            // A failure that does not end the call. The end of a call arrives as Disconnect.
+            case let event as ConversationEvent.Error:
+                let error = event.error
+                log("error code=\(error.code) recovered=\(String(describing: error.recovered))")
+                if error.recovered != true { show("\(error.code): \(error.message)") }
+            case let event as ConversationEvent.Message: log("message role=\(event.role.rawValue) text=\(event.text)")
+            case let event as ConversationEvent.Connect: log("connect sessionId=\(event.sessionId)")
+            case let event as ConversationEvent.Disconnect: log("disconnect reason=\(event.reason)")
+            case let event as ConversationEvent.ToolCallStarted: log("tool.started tool=\(event.toolName) source=\(event.source)")
+            case let event as ConversationEvent.ToolCallCompleted: log("tool.completed tool=\(event.toolName) output=\(event.output)")
+            case let event as ConversationEvent.ToolCallFailed: log("tool.failed tool=\(event.toolName) error=\(event.error)")
             default: break
             }
         }
@@ -257,9 +279,12 @@ struct CallScreen: View {
             case "unmute": setMuted(false)
             case "msg": conversation.sendUserMessage(argument)
             case "interrupt": conversation.interrupt()
-            case "route": if let route = AudioOutputRoute(rawValue: argument) { conversation.setAudioOutput(route) }
+            case "route": conversation.setAudioOutput(AudioOutputRoute(rawValue: argument))
+            case "restart": await restartCall()
             case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(argument) ?? 1) * 1_000_000_000))
             case "audio": logAudioSession()
+            // Stands in for an app that plays its own audio: what a call has to give back afterwards.
+            case "playback": try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             default: log("unknown command \(step)")
             }
         }

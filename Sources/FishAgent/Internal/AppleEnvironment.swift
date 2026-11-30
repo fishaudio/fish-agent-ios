@@ -14,6 +14,11 @@ final class AppleEnvironment: ConversationEnvironment {
         sdkHeader: "agent-ios/\(FishAgentSDK.version)"
     )
 
+    #if os(iOS)
+    /// The app's audio session as it was before the call, put back when the call ends.
+    private var audioBeforeCall: (category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions)?
+    #endif
+
     func requestMicrophonePermission() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return true
@@ -34,6 +39,15 @@ final class AppleEnvironment: ConversationEnvironment {
     // itself as the call's audio starts and stops. The SDK does not touch
     // activation: two parties toggling it is what left the microphone silent
     // on a second call in the React Native SDK. It only states a preference.
+    func callWillStart() {
+        #if os(iOS)
+        // Kept from the first call on if an earlier call's audio was never put back.
+        guard audioBeforeCall == nil else { return }
+        let session = AVAudioSession.sharedInstance()
+        audioBeforeCall = (session.category, session.mode, session.categoryOptions)
+        #endif
+    }
+
     func applyAudioOutput(_ route: AudioOutputRoute, callActive: Bool) {
         #if os(iOS)
         // With the speaker preferred, a headset still takes over; without it, the receiver is the default.
@@ -48,9 +62,12 @@ final class AppleEnvironment: ConversationEnvironment {
         #if os(iOS)
         // LiveKit deactivates the session when the call's audio stops but
         // leaves the call category behind, which would make other audio in the
-        // app quieter and ignore the silent switch. Only the category goes
-        // back to the system default; activation stays LiveKit's.
-        try? AVAudioSession.sharedInstance().setCategory(.soloAmbient, mode: .default, options: [])
+        // app quieter and ignore the silent switch. The category, mode and
+        // options go back to what the app had before the call (the system
+        // default, if that is unknown); activation stays LiveKit's.
+        let before = audioBeforeCall ?? (.soloAmbient, .default, [])
+        audioBeforeCall = nil
+        try? AVAudioSession.sharedInstance().setCategory(before.category, mode: before.mode, options: before.options)
         #endif
     }
 }
