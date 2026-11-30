@@ -104,21 +104,19 @@ final class StackHarness {
 
     var statuses: [ConversationStatus] {
         events.compactMap {
-            if case let .statusChange(status) = $0 { return status }
-            return nil
+            ($0 as? ConversationEvent.StatusChange)?.status
         }
     }
 
     var messages: [String] {
         events.compactMap {
-            if case let .message(role, text) = $0 { return "\(role.rawValue): \(text)" }
-            return nil
+            ($0 as? ConversationEvent.Message).map { "\($0.role.rawValue): \($0.text)" }
         }
     }
 
     var hasErrors: Bool {
         events.contains {
-            if case .error = $0 { return true }
+            if $0 is ConversationEvent.Error { return true }
             return false
         }
     }
@@ -250,7 +248,7 @@ final class LiveKitTransportTests: XCTestCase {
         // The agent's opening line played and ended.
         XCTAssertEqual(stack.session.mode, .listening)
         XCTAssertTrue(stack.events.contains {
-            if case .modeChange(.speaking) = $0 { return true }
+            if ($0 as? ConversationEvent.ModeChange)?.mode == .speaking { return true }
             return false
         })
     }

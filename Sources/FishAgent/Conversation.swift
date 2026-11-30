@@ -70,14 +70,15 @@ public final class Conversation: ObservableObject {
 
     /// - Parameters:
     ///   - defaults: options for every call. `startSession` can adjust them per call.
-    public convenience init(defaults: SessionOptions = SessionOptions(), mobile: MobileOptions = MobileOptions()) {
-        self.init(defaults: defaults, mobile: mobile, environment: AppleEnvironment())
+    ///   - options: what the phone needs around calls.
+    public convenience init(defaults: SessionOptions = SessionOptions(), options: ConversationOptions = ConversationOptions()) {
+        self.init(defaults: defaults, options: options, environment: AppleEnvironment())
     }
 
-    init(defaults: SessionOptions, mobile: MobileOptions, environment: ConversationEnvironment) {
+    init(defaults: SessionOptions, options: ConversationOptions, environment: ConversationEnvironment) {
         self.defaults = defaults
         self.environment = environment
-        audioOutput = mobile.audioOutput
+        audioOutput = options.audioOutput
         tools = defaults.clientTools
     }
 
@@ -257,23 +258,23 @@ public final class Conversation: ObservableObject {
         // A start that was hung up on shows nothing of what it still does.
         if pending.cancelled { return }
         switch event {
-        case let .statusChange(next):
+        case let event as ConversationEvent.StatusChange:
             // Before the session is published, an end is a failed start; runStart reports that as idle.
-            if pending.published || next != .ended {
-                status = next
+            if pending.published || event.status != .ended {
+                status = event.status
                 // A call can also end from the other side or the network.
-                if next == .ended { releasePlatform(pending) }
+                if event.status == .ended { releasePlatform(pending) }
             }
-        case let .disconnect(reason):
-            if pending.published { endReason = reason }
-        case let .modeChange(next):
-            mode = next
-        case let .userTranscript(segmentId, text, isFinal):
-            upsert(ChatMessage(id: "user-\(segmentId)", role: .user, text: text, isFinal: isFinal))
-        case let .agentResponseDelta(segmentId, _, text):
-            upsert(ChatMessage(id: "agent-\(segmentId)", role: .agent, text: text, isFinal: false))
-        case let .agentResponse(segmentId, text):
-            upsert(ChatMessage(id: "agent-\(segmentId)", role: .agent, text: text, isFinal: true))
+        case let event as ConversationEvent.Disconnect:
+            if pending.published { endReason = event.reason }
+        case let event as ConversationEvent.ModeChange:
+            mode = event.mode
+        case let event as ConversationEvent.UserTranscript:
+            upsert(ChatMessage(id: "user-\(event.segmentId)", role: .user, text: event.text, isFinal: event.isFinal))
+        case let event as ConversationEvent.AgentResponseDelta:
+            upsert(ChatMessage(id: "agent-\(event.segmentId)", role: .agent, text: event.text, isFinal: false))
+        case let event as ConversationEvent.AgentResponse:
+            upsert(ChatMessage(id: "agent-\(event.segmentId)", role: .agent, text: event.text, isFinal: true))
         default:
             break
         }
@@ -375,8 +376,9 @@ public final class Conversation: ObservableObject {
         liveSession?.registerClientTool(name, handler: handler)
     }
 
-    /// Every transcript segment of the current or last call, in conversation order.
-    public func transcript() -> [TranscriptSegment] {
-        session?.getTranscript() ?? []
+    /// Every transcript segment of the current or last call, in conversation
+    /// order. A snapshot: later segments are not added to it.
+    public var transcript: [TranscriptSegment] {
+        session?.transcript ?? []
     }
 }
