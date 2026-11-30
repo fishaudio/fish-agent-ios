@@ -59,6 +59,8 @@ try await conversation.startSession(.agentId("your-agent-id"))
 If the agent has **Restrict origins** on, the server checks the request's `Origin` against the agent's allowed origins. An app sends none, so pass one that is on the list:
 
 ```swift
+@_spi(Experimental) import FishAgent
+
 try await conversation.startSession(.agentId("your-agent-id")) {
     $0.origin = "https://www.example.com"
 }
@@ -66,7 +68,7 @@ try await conversation.startSession(.agentId("your-agent-id")) {
 
 Without it, a restricted agent answers `origin_forbidden`.
 
-> **Experimental.** The `origin` option may change or be removed in a minor release: a dedicated way for apps to identify themselves may replace it.
+> **Experimental.** The `origin` option may change or be removed in a minor release: a dedicated way for apps to identify themselves may replace it. It is only visible to a file that imports the SDK as `@_spi(Experimental) import FishAgent`.
 
 Anyone with the agent ID can start sessions, billed to the agent's owner. For a production app, especially one with signed-in users, prefer your backend: it decides who gets a token and can pass `end_user_id`. [React Native SDK](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/react-native.md#public-agent) says more about what a public agent exposes; all of it applies here.
 
@@ -93,7 +95,7 @@ struct CallView: View {
                     } catch is CancellationError {
                         // The user hung up while the call was starting.
                     } catch let error as FishAgentError {
-                        showError(error.code, error.message)
+                        showError(error.code.rawValue, error.message)
                     }
                 }
             }
@@ -112,7 +114,7 @@ struct CallView: View {
 One object for the app's calls, an `ObservableObject` on the main actor. It can make any number of calls, one at a time.
 
 ```swift
-Conversation(defaults: SessionOptions = .init(), mobile: MobileOptions = .init())
+Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = .init())
 ```
 
 | Member | |
@@ -125,6 +127,7 @@ Conversation(defaults: SessionOptions = .init(), mobile: MobileOptions = .init()
 | `endReason: EndReason?` | Why the last call ended. |
 | `events() -> AsyncStream<ConversationEvent>` | What happened. Each call returns a stream of its own; see below. |
 | `sessionId`, `isSpeaking` | |
+| `transcript: [TranscriptSegment]` | Every transcript segment of the current or last call, in conversation order. A snapshot, later segments are not added to it. |
 | `startSession(_:configure:) async throws -> String` | Starts a call. Returns the session ID once connected. |
 | `endSession() async throws` | Hangs up. Safe at any time. |
 | `setMicMuted(_:) async throws` | |
@@ -132,21 +135,44 @@ Conversation(defaults: SessionOptions = .init(), mobile: MobileOptions = .init()
 | `sendUserActivity()`, `interrupt()` | |
 | `setAudioOutput(_:)` | `.auto`, `.speaker` or `.earpiece`, during a call or before one. |
 | `registerClientTool(_:handler:)` | For the current call and every later one. |
-| `transcript()` | |
 
-The first six are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `MobileOptions` adds `audioOutput`.
+The first six are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput`.
 
 The same rules as the other SDKs:
 
 - A second `startSession` while one is on its way, or during a live call, joins that call.
-- `endSession` during a start cancels it: `startSession` throws `CancellationError`, and the session, if one was created, is closed.
+- `endSession` during a start stops it where it is, before the microphone is captured if the call had not got that far: `startSession` throws `CancellationError`, and the session, if one was created, is closed.
 - A failed start puts `status` back to `idle`.
 - `sendUserMessage`, `sendUserActivity` and `interrupt` do nothing when there is no call.
 - The start belongs to the conversation. Cancelling the task that called `startSession` (a SwiftUI `.task` whose view went away, for one) stops the wait, not the call. Call `endSession` to hang up. Releasing the `Conversation` also ends its call.
 
-**Events.** `events()` carries the same events as the Web SDK's [event reference](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/events.md), as cases of `ConversationEvent`. Each call to `events()` makes a new stream, so several parts of an app can listen. Nothing is replayed: an event from before the stream was made is gone, so read state from the published properties. A consumer that falls more than 256 events behind loses the oldest ones.
+**Events.** `events()` carries the same events as the Web SDK's [event reference](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/events.md), as subclasses of `ConversationEvent`:
+
+```swift
+for await event in conversation.events() {
+    switch event {
+    case let event as ConversationEvent.Message:
+        append(event.role, event.text)
+    case let event as ConversationEvent.Error:
+        show(event.error)
+    default:
+        break
+    }
+}
+```
+
+Each call to `events()` makes a new stream, so several parts of an app can listen. Nothing is replayed: an event from before the stream was made is gone, so read state from the published properties. A consumer that falls more than 256 events behind loses the oldest ones. The streams end when the `Conversation` is released.
 
 **One call per app.** Only one call can run in a process at a time, whichever `Conversation` makes it. A second conversation's `startSession` throws `ConversationUsageError.callAlreadyActive` until the first call has ended. The audio session is shared by the whole process.
+
+**Compatibility.** The public API is frozen at 1.0.0, and what can gain members in a minor release is shaped so that your code already handles a member it does not know.
+
+- **Events.** `ConversationEvent` is a class, and each kind of event is a subclass (`ConversationEvent.Message`, `ConversationEvent.ToolCallStarted`, …). A `switch` over events matches with `as` and has a `default`. An event can also gain a property.
+- **End reasons, error codes, error stages, tool sources and audio routes.** `EndReason`, `FishAgentError.Code`, `FishAgentError.Stage`, `ToolCallSource` and `AudioOutputRoute` are structs with static members, not enums. Compare with the members (`reason == .userHangup`) and keep a `default`. Their `rawValue` is the text the API and the other SDKs use (`"user_hangup"`), which is also how this page writes them.
+
+`ConversationStatus`, `AgentMode` and `MessageRole` are enums. They are closed sets, and a minor release adds no case to them, so a `switch` over one of them needs no `default`.
+
+A session token shows only its `sessionId`. The rest of it is how the SDK joins the call.
 
 **Left out.** As in the React Native SDK, the browser-only members are not there: `startAudio`, `setOutputVolume`, `setInputDevice`, `setOutputDevice`, audio levels, and the screen wake lock. There is also no `getRoom()`: no LiveKit type appears in the SDK's API, so your app can move to a newer LiveKit 2.x without the SDK changing.
 
@@ -168,9 +194,9 @@ Arguments and results are `JSONValue`, which can be written with literals. Retur
 
 ## Audio
 
-LiveKit configures, activates and deactivates the app's audio session by itself as a call's audio starts and stops. The SDK does not touch activation. It states a route preference, and when the call ends it sets the session's category back to the system default, because LiveKit leaves the call category behind and other audio in the app would otherwise play quieter and ignore the silent switch.
+LiveKit configures, activates and deactivates the app's audio session by itself as a call's audio starts and stops. The SDK does not touch activation. It states a route preference, and when the call ends it puts the session's category, mode and options back to what your app had before the call. LiveKit leaves the call category behind, and other audio in the app would otherwise play quieter and ignore the silent switch.
 
-During a call the session is `playAndRecord`, in video-chat mode on the speaker and voice-chat mode on the receiver. If your app plays other audio, expect its audio session to be reconfigured for the length of a call.
+During a call the session is `playAndRecord`, in video-chat mode on the speaker and voice-chat mode on the receiver. If your app plays other audio, expect its audio session to be reconfigured for the length of a call. The SDK does not activate the session again afterwards: an app that was playing starts its playback again itself.
 
 ## Limitations
 
