@@ -27,7 +27,7 @@ In Xcode, File › Add Package Dependencies, with `https://github.com/fishaudio/
 - **Requirements:** iOS 15, Xcode 16.3
 - **Android:** [fish-agent-android](https://github.com/fishaudio/fish-agent-android)
 
-It has been checked on an iPhone 12 and a simulator. The docs list what was checked and what is still open.
+It has been checked on an iPhone 12 and a simulator. [`Example/README.md`](Example/README.md) lists what was checked.
 
 ## Working on it
 

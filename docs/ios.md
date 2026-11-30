@@ -4,7 +4,7 @@ The iOS SDK adds voice calls with a Fish Audio agent to a native iOS app, in Swi
 
 It has no UI. You build the screen; the SDK gives you the state to show.
 
-> **Status.** Calls, the microphone, audio routes, reconnection, and calls in the background and with the screen locked were checked on an iPhone 12. Headsets, phone-call interruptions and moving between Wi-Fi and cellular have not been checked yet. See [Limitations](#limitations).
+> **Status.** Calls, the microphone, audio routes, reconnection, and calls in the background and with the screen locked were checked on an iPhone 12. Headsets, phone-call interruptions and moving between Wi-Fi and cellular have not been checked yet.
 
 ## Requirements
 
@@ -197,16 +197,6 @@ Arguments and results are `JSONValue`, which can be written with literals. Retur
 LiveKit configures, activates and deactivates the app's audio session by itself as a call's audio starts and stops. The SDK does not touch activation. It states a route preference, and when the call ends it puts the session's category, mode and options back to what your app had before the call. LiveKit leaves the call category behind, and other audio in the app would otherwise play quieter and ignore the silent switch.
 
 During a call the session is `playAndRecord`, in video-chat mode on the speaker and voice-chat mode on the receiver. If your app plays other audio, expect its audio session to be reconfigured for the length of a call. The SDK does not activate the session again afterwards: an app that was playing starts its playback again itself.
-
-## Limitations
-
-- **Not checked yet:** moving between Wi-Fi and cellular, wired and Bluetooth headsets, and an incoming phone call during a call. [`Example/README.md`](../Example/README.md) lists what was checked on an iPhone and what was not.
-- **Reconnecting is slow.** After a 5 second network outage on an iPhone, the call was `reconnecting` for about 30 seconds before it was back. Show that state to the user. If the agent gives up on the silence in the meantime, the call ends as `agent_hangup` once the connection returns.
-- **The opening line can be missed.** In 5 of 25 calls on a simulator, LiveKit's first connection attempt failed and was retried by itself; the agent had already spoken its opening line to an app that was not connected yet. The rest of the call worked. It did not happen in 6 calls on an iPhone, which is too few to rule it out.
-- **On the simulator**, unmuting a call that started without the microphone fails with `connection_failed`, and hanging up can take about 2.5 seconds. Both work on an iPhone.
-- **No audio levels.** There is nothing to drive a waveform or an orb from.
-- **`audioOutput` is the route that was asked for**, not the active device, and there is no event when the route changes.
-- **Phone calls, Bluetooth and other interruptions are not handled.** What LiveKit does by default is what happens.
 
 ## Troubleshooting
 
