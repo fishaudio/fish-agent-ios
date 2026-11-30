@@ -17,11 +17,26 @@ final class FakeRoomAdapter: RoomAdapter {
     var micError: Error?
     /// The state `connect` leaves the room in. iOS returns connected; Android returns while still connecting.
     var stateAfterConnect: RoomState = .connected
+    /// When set, `connect` stays on its way until the room is left, and then fails.
+    var holdConnect = false
+    /// With `holdConnect`: leaving the room does not end the join either, as
+    /// seen with LiveKit on an iPhone. It ends when `finishHeldConnect` is called.
+    var connectIgnoresDisconnect = false
+    private var connectGate: CheckedContinuation<Void, Never>?
+
+    func finishHeldConnect() {
+        connectGate?.resume()
+        connectGate = nil
+    }
 
     func remoteParticipantAttributes() -> [[String: String]] { remoteAttributes }
 
     func connect(url _: String, token _: String) async throws {
         commands.append("connect")
+        if holdConnect {
+            await withCheckedContinuation { connectGate = $0 }
+            throw TestError("left while joining")
+        }
         if let connectError { throw connectError }
         state = stateAfterConnect
     }
@@ -29,6 +44,7 @@ final class FakeRoomAdapter: RoomAdapter {
     func disconnect() async {
         commands.append("disconnect")
         state = .disconnected
+        if !connectIgnoresDisconnect { finishHeldConnect() }
     }
 
     func setLocalAttributes(_ attributes: [String: String]) async throws {
@@ -95,21 +111,19 @@ final class StackHarness {
 
     var statuses: [ConversationStatus] {
         events.compactMap {
-            if case let .statusChange(status) = $0 { return status }
-            return nil
+            ($0 as? ConversationEvent.StatusChange)?.status
         }
     }
 
     var messages: [String] {
         events.compactMap {
-            if case let .message(role, text) = $0 { return "\(role.rawValue): \(text)" }
-            return nil
+            ($0 as? ConversationEvent.Message).map { "\($0.role.rawValue): \($0.text)" }
         }
     }
 
     var hasErrors: Bool {
         events.contains {
-            if case .error = $0 { return true }
+            if $0 is ConversationEvent.Error { return true }
             return false
         }
     }
@@ -241,7 +255,7 @@ final class LiveKitTransportTests: XCTestCase {
         // The agent's opening line played and ended.
         XCTAssertEqual(stack.session.mode, .listening)
         XCTAssertTrue(stack.events.contains {
-            if case .modeChange(.speaking) = $0 { return true }
+            if ($0 as? ConversationEvent.ModeChange)?.mode == .speaking { return true }
             return false
         })
     }
@@ -435,6 +449,47 @@ final class LiveKitTransportTests: XCTestCase {
         try await withoutMic.session.setMicMuted(false)
         XCTAssertEqual(withoutMic.room.commands.last, "mic true")
         XCTAssertFalse(withoutMic.session.micMuted)
+    }
+
+    func testAStartThatIsHungUpOnWhileJoiningLeavesTheRoomAndNeverCapturesTheMicrophone() async {
+        let harness = StackHarness()
+        harness.room.holdConnect = true
+        let start = Task { try await harness.start() }
+        await settle()
+        start.cancel()
+        let result = await start.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "got \($0)") }
+        XCTAssertTrue(harness.room.commands.contains("disconnect"), "the room is left, so the join ends")
+        XCTAssertFalse(harness.room.commands.contains("mic true"))
+    }
+
+    func testAHangupDoesNotWaitForAJoinThatWillNotStop() async {
+        let harness = StackHarness()
+        harness.room.holdConnect = true
+        harness.room.connectIgnoresDisconnect = true
+        let start = Task { try await harness.start() }
+        await settle()
+        start.cancel()
+        // The join is still running. The start is over anyway.
+        let result = await start.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "got \($0)") }
+        let leftSoFar = harness.room.commands.filter { $0 == "disconnect" }.count
+
+        // When the abandoned join does come to an end, the room is left once more, in case it got in.
+        harness.room.finishHeldConnect()
+        await settle()
+        XCTAssertGreaterThan(harness.room.commands.filter { $0 == "disconnect" }.count, leftSoFar)
+        XCTAssertFalse(harness.room.commands.contains("mic true"))
+    }
+
+    func testAStartThatIsHungUpOnOnceTheRoomIsJoinedDoesNotCaptureTheMicrophone() async {
+        let harness = StackHarness()
+        // Cancelled before it runs: the room joins at once, and the check comes before the microphone.
+        let start = Task { try await harness.start() }
+        start.cancel()
+        let result = await start.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "got \($0)") }
+        XCTAssertFalse(harness.room.commands.contains("mic true"))
     }
 
     func testAMicrophoneFailureDuringConnectFailsTheStartAndLeavesTheRoom() async {

@@ -14,6 +14,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Build
         run: swift build
@@ -21,9 +23,28 @@ jobs:
       - name: Test
         run: swift test
 
+      # After 1.0.0 nothing an app can see may be renamed or removed. Before the first tag there is nothing to compare with.
+      - name: No breaking change to the public API since the last release
+        run: |
+          git fetch --tags --quiet
+          latest=$(git tag --list '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+          if [ -z "$latest" ]; then
+            echo "No release tag yet."
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "This run is the release $GITHUB_REF_NAME."
+          else
+            swift package diagnose-api-breaking-changes "$latest"
+          fi
+
       # The host build above compiles for macOS; this compiles the iOS-only code.
       - name: Build for the iOS simulator
         run: xcodebuild build -scheme FishAgent -destination 'generic/platform=iOS Simulator' -quiet
+
+      # The same tests on the system the SDK is for, with LiveKit's real room on it.
+      - name: Test on an iOS simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if 'iPhone' in x['name']))")
+          xcodebuild test -scheme FishAgent -destination "id=$device" -quiet
 
       - name: Build the example app
         working-directory: Example

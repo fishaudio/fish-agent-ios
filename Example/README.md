@@ -43,7 +43,7 @@ SIMCTL_CHILD_FISH_EXAMPLE_SCRIPT="start; wait 12; msg Where is my order?; wait 1
   xcrun simctl launch --console booted audio.fish.agent.example
 ```
 
-Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `wait <seconds>`, `audio` (prints the audio session). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
+Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
 
 ## What has been checked
 
@@ -62,7 +62,7 @@ The microphone was checked by playing a sentence from a computer's speakers next
 | The microphone captures on the second and third call of one app run | Pass |
 | With the app in the background, the agent still hears the user | Pass |
 | With the screen locked, the agent still hears the user | Pass |
-| After hanging up, the audio session category is back to the system default | Pass |
+| After hanging up, the audio session is back to what the app had before the call | Pass |
 | Hanging up | The call reads as ended about 0.3 seconds later. |
 | Airplane mode for 5 seconds during a call | Pass. The call reads as reconnecting, is connected again about 30 seconds later, and the agent hears and answers the user afterwards. A reply that was being spoken when the network dropped is kept with what had arrived. |
 | Airplane mode for 12 seconds, connected again 50 seconds later, by when the agent had hung up for silence | Pass: the call ends as `agent_hangup`. |

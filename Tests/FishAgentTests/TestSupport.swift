@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import FishAgent
+@_spi(Experimental) @testable import FishAgent
 
 let nowMs: Int64 = 1_795_000_000_000
 let testSDKHeader = "agent-ios/test"
@@ -89,7 +89,7 @@ final class FakeTransport: Transport {
     var micError: Error?
     var disconnectError: Error?
     var disconnectCalls = 0
-    /// When set, `connect` waits until it is resumed.
+    /// When set, `connect` waits until it is resumed, or until its task is cancelled.
     var connectGate: CheckedContinuation<Void, Never>?
     var holdConnect = false
     /// When set, `disconnect` waits until it is resumed.
@@ -97,13 +97,20 @@ final class FakeTransport: Transport {
     var disconnectGate: CheckedContinuation<Void, Never>?
     /// Fails the next `sendFailures` sends, then delivers normally.
     var sendFailures = 0
+    /// When set, a send never returns, as on a connection that is being restored.
+    var holdSends = false
 
     func connect(sessionToken: SessionToken, delegate: TransportDelegate, microphone: Bool) async throws {
         self.delegate = delegate
         strongDelegate = delegate
         connectedWithMicrophone = microphone
         if holdConnect {
-            await withCheckedContinuation { connectGate = $0 }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { connectGate = $0 }
+            } onCancel: {
+                Task { @MainActor in self.releaseConnect() }
+            }
+            try Task.checkCancellation()
         }
         if let connectError { throw connectError }
     }
@@ -134,6 +141,9 @@ final class FakeTransport: Transport {
     }
 
     func sendClientEvent(_ message: JSONValue) async throws {
+        if holdSends {
+            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+        }
         if sendFailures > 0 {
             sendFailures -= 1
             throw TestError("send failed")
@@ -168,14 +178,18 @@ final class FakeHTTP: HTTPClient, @unchecked Sendable {
     private let status: Int
     private let body: Data
     private let networkError: Bool
+    /// The request stays on its way until its task is cancelled, and then fails the way `URLSession` does.
+    private let hold: Bool
     private let lock = NSLock()
     private var captured: [CapturedRequest] = []
 
     init(
         status: Int = 201,
         body: String = #"{"transport":"livekit","session_id":"sess-http","livekit_url":"wss://x","token":"t"}"#,
-        networkError: Bool = false
+        networkError: Bool = false,
+        hold: Bool = false
     ) {
+        self.hold = hold
         self.status = status
         self.body = Data(body.utf8)
         self.networkError = networkError
@@ -187,6 +201,10 @@ final class FakeHTTP: HTTPClient, @unchecked Sendable {
 
     func post(url: URL, headers: [String: String], body: Data) async throws -> HTTPResponse {
         lock.withLock { captured.append(CapturedRequest(url: url, headers: headers, body: body)) }
+        if hold {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            throw URLError(.cancelled)
+        }
         if networkError { throw URLError(.cannotConnectToHost) }
         return HTTPResponse(status: status, body: self.body)
     }
@@ -239,39 +257,43 @@ final class SessionHarness {
 /// An event in the shape the shared fixtures use: the TypeScript event name and its payload.
 func fixtureForm(_ event: ConversationEvent) -> (name: String, payload: JSONValue) {
     switch event {
-    case let .connect(sessionId): return ("connect", ["sessionId": .string(sessionId)])
-    case let .disconnect(reason): return ("disconnect", ["reason": .string(reason.rawValue)])
-    case let .statusChange(status): return ("statusChange", .string(status.rawValue))
-    case let .modeChange(mode): return ("modeChange", .string(mode.rawValue))
-    case let .userTranscript(segmentId, text, isFinal):
-        return ("userTranscript", ["segmentId": .string(segmentId), "text": .string(text), "final": .bool(isFinal)])
-    case let .agentResponseDelta(segmentId, delta, text):
-        return ("agentResponseDelta", ["segmentId": .string(segmentId), "delta": .string(delta), "text": .string(text)])
-    case let .agentResponse(segmentId, text):
-        return ("agentResponse", ["segmentId": .string(segmentId), "text": .string(text)])
-    case let .message(role, text): return ("message", ["role": .string(role.rawValue), "text": .string(text)])
-    case let .toolCallStarted(event):
+    case let event as ConversationEvent.Connect: return ("connect", ["sessionId": .string(event.sessionId)])
+    case let event as ConversationEvent.Disconnect: return ("disconnect", ["reason": .string(event.reason.rawValue)])
+    case let event as ConversationEvent.StatusChange: return ("statusChange", .string(event.status.rawValue))
+    case let event as ConversationEvent.ModeChange: return ("modeChange", .string(event.mode.rawValue))
+    case let event as ConversationEvent.UserTranscript:
+        return ("userTranscript", ["segmentId": .string(event.segmentId), "text": .string(event.text), "final": .bool(event.isFinal)])
+    case let event as ConversationEvent.AgentResponseDelta:
+        return ("agentResponseDelta", ["segmentId": .string(event.segmentId), "delta": .string(event.delta), "text": .string(event.text)])
+    case let event as ConversationEvent.AgentResponse:
+        return ("agentResponse", ["segmentId": .string(event.segmentId), "text": .string(event.text)])
+    case let event as ConversationEvent.Message:
+        return ("message", ["role": .string(event.role.rawValue), "text": .string(event.text)])
+    case let event as ConversationEvent.ToolCallStarted:
         return ("toolCallStarted", [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),
             "input": .string(event.input), "inputTruncated": .bool(event.inputTruncated),
         ])
-    case let .toolCallCompleted(event):
+    case let event as ConversationEvent.ToolCallCompleted:
         return ("toolCallCompleted", [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),
             "output": .string(event.output), "outputTruncated": .bool(event.outputTruncated),
         ])
-    case let .toolCallFailed(event):
+    case let event as ConversationEvent.ToolCallFailed:
         var payload: [String: JSONValue] = [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),
             "error": .string(event.error),
         ]
         if let status = event.httpStatus { payload["httpStatus"] = .number(Double(status)) }
         return ("toolCallFailed", .object(payload))
-    case let .error(error):
-        var payload: [String: JSONValue] = ["code": .string(error.code.rawValue)]
-        if let stage = error.stage { payload["stage"] = .string(stage.rawValue) }
-        if let recovered = error.recovered { payload["recovered"] = .bool(recovered) }
+    case let event as ConversationEvent.Error:
+        var payload: [String: JSONValue] = ["code": .string(event.error.code.rawValue)]
+        if let stage = event.error.stage { payload["stage"] = .string(stage.rawValue) }
+        if let recovered = event.error.recovered { payload["recovered"] = .bool(recovered) }
         return ("error", .object(payload))
+    default:
+        // A new kind of event has to be given its fixture form here.
+        fatalError("No fixture form for \(event)")
     }
 }
 

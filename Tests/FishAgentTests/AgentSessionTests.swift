@@ -30,7 +30,7 @@ final class AgentSessionTests: XCTestCase {
 
     private func errorCodes(_ events: [ConversationEvent]) -> [FishAgentError.Code] {
         events.compactMap {
-            if case let .error(error) = $0 { return error.code }
+            if let event = $0 as? ConversationEvent.Error { return event.error.code }
             return nil
         }
     }
@@ -61,7 +61,7 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertEqual(error?.code, .micPermissionDenied)
         XCTAssertEqual(harness.transport.disconnectCalls, 1)
         XCTAssertEqual(names(harness.events), ["statusChange", "disconnect"])
-        if case let .disconnect(reason)? = harness.events.last { XCTAssertEqual(reason, .connectionLost) } else { XCTFail("no disconnect") }
+        XCTAssertEqual((harness.events.last as? ConversationEvent.Disconnect)?.reason, .connectionLost)
     }
 
     func testWrapsAnyOtherConnectFailureAsConnectionFailed() async {
@@ -145,6 +145,19 @@ final class AgentSessionTests: XCTestCase {
 
     // MARK: - Microphone
 
+    func testAHangupDoesNotWaitForAGoodbyeThatIsNotGettingOut() async throws {
+        let harness = SessionHarness()
+        let session = try await harness.start()
+        harness.transport.holdSends = true
+        let hangup = Task { try await session.end() }
+        await settle()
+        XCTAssertEqual(harness.transport.disconnectCalls, 0, "the goodbye gets its time first")
+        await harness.scheduler.advance(by: hangupSendTimeoutMs)
+        try await hangup.value
+        XCTAssertEqual(harness.transport.disconnectCalls, 1)
+        XCTAssertEqual(session.endReason, .userHangup)
+    }
+
     func testRollsTheMutedStateBackWhenTheMicrophoneCannotBeToggled() async throws {
         let harness = SessionHarness()
         let session = try await harness.start()
@@ -193,7 +206,7 @@ final class AgentSessionTests: XCTestCase {
         session.sendUserMessage("typed")
         harness.transport.transcription("SG_1", .agent, "Hi there", isFinal: true)
         harness.transport.transcription("SG_2", .user, "where is it", isFinal: true)
-        XCTAssertEqual(session.getTranscript(), [
+        XCTAssertEqual(session.transcript, [
             TranscriptSegment(segmentId: "SG_1", role: .agent, text: "Hi there", isFinal: true),
             TranscriptSegment(segmentId: "SG_2", role: .user, text: "where is it", isFinal: true),
             TranscriptSegment(segmentId: "typed_1", role: .user, text: "typed", isFinal: true),
@@ -205,7 +218,7 @@ final class AgentSessionTests: XCTestCase {
         let session = try await harness.start()
         harness.transport.transcription("SG_1", .agent, "agent text", isFinal: true)
         harness.transport.transcription("SG_1", .user, "user text", isFinal: true)
-        XCTAssertEqual(session.getTranscript().map(\.role), [.agent, .user])
+        XCTAssertEqual(session.transcript.map(\.role), [.agent, .user])
     }
 
     // MARK: - Client tools

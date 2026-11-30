@@ -31,6 +31,11 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
         }
     }
 
+    deinit {
+        // A stream does not end because its continuation goes away. Ending it lets the pump task finish.
+        post.finish()
+    }
+
     var state: RoomState {
         switch room.connectionState {
         case .connecting: return .connecting
@@ -51,12 +56,13 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
         if !handlerRegistered {
             handlerRegistered = true
             let post = post
-            let room = room
-            try await room.registerTextStreamHandler(for: WireProtocol.transcriptionTopic) { reader, sender in
+            // Weak: the room keeps this handler for as long as it lives, so a
+            // strong reference here would keep every call's room alive for good.
+            try await room.registerTextStreamHandler(for: WireProtocol.transcriptionTopic) { [weak room] reader, sender in
                 let streamId = reader.info.id
                 let topic = reader.info.topic
                 let attributes = reader.info.attributes
-                let fromLocal = sender == room.localParticipant.identity
+                let fromLocal = sender == room?.localParticipant.identity
                 sdkLog.debug("text stream opened on \(topic, privacy: .public), from the local identity: \(fromLocal)")
                 post.yield { $0.roomTextStreamDidOpen(streamId: streamId, topic: topic, fromLocalIdentity: fromLocal, attributes: attributes) }
                 var aborted = false

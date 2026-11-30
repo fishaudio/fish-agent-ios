@@ -3,19 +3,21 @@ import Foundation
 /// What your backend gets back from `POST /v1/agent/sessions`. Pass the
 /// response body to `init(json:)` as it is; do not pick fields out of it.
 ///
-/// `transport` is kept as text on purpose: a transport this SDK version does
-/// not know fails the start with `unsupportedTransport`, which tells the user
-/// to upgrade, instead of failing to parse.
-public struct SessionToken: Sendable, CustomStringConvertible {
-    public var transport: String
-    public var sessionId: String
+/// Only the session ID can be read back. The rest is how this SDK version
+/// joins the session, and changes with the transport.
+public struct SessionToken: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    // `transport` is kept as text on purpose: a transport this SDK version
+    // does not know fails the start with `unsupportedTransport`, which tells
+    // the user to upgrade, instead of failing to parse.
+    var transport: String
+    public let sessionId: String
     /// The deadline to join, in ISO 8601. Not the length of the call.
-    public var expiresAt: String?
-    public var maxDurationSeconds: Int?
-    public var livekitUrl: String?
-    public var token: String?
+    var expiresAt: String?
+    var maxDurationSeconds: Int?
+    var livekitUrl: String?
+    var token: String?
 
-    public init(
+    init(
         transport: String,
         sessionId: String,
         expiresAt: String? = nil,
@@ -62,17 +64,32 @@ public struct SessionToken: Sendable, CustomStringConvertible {
     }
 
     /// Leaves the join token out, so a session token can be logged.
-    public var description: String { "SessionToken(transport: \(transport), sessionId: \(sessionId))" }
+    public var description: String { "SessionToken(sessionId: \(sessionId))" }
+    public var debugDescription: String { description }
+    /// What `dump` and a debugger show: not the join token either.
+    public var customMirror: Mirror { Mirror(self, children: ["sessionId": sessionId]) }
 }
 
-/// How a call gets its session.
-public enum SessionAuth: Sendable {
+/// How a call gets its session. Make one with `sessionToken(_:)` or `agentId(_:)`.
+public struct SessionAuth: Sendable {
+    enum Kind: Sendable {
+        case sessionToken(SessionToken)
+        case agentId(String)
+    }
+
+    let kind: Kind
+
     /// A session token your backend created with your API key. The recommended
     /// way for apps: your backend decides who may call, and no key ships in the app.
-    case sessionToken(SessionToken)
+    public static func sessionToken(_ token: SessionToken) -> SessionAuth {
+        SessionAuth(kind: .sessionToken(token))
+    }
+
     /// A public agent, by its ID. The SDK creates the session itself, without a
     /// key. Anyone with the ID can start sessions, billed to the agent's owner.
-    case agentId(String)
+    public static func agentId(_ agentId: String) -> SessionAuth {
+        SessionAuth(kind: .agentId(agentId))
+    }
 }
 
 /// Per-session switches for what the platform tells the agent on its own.
@@ -137,11 +154,15 @@ public typealias ClientToolHandler =
 /// `clientToolTimeout` and `microphone` apply: your backend chose the rest
 /// when it created the session.
 public struct SessionOptions: Sendable {
-    /// Experimental. The origin to present for a public agent that restricts
-    /// origins, for example `"https://www.example.com"`. An app sends no origin
-    /// by itself, so such an agent refuses it without this. Use an origin you
-    /// own from the agent's list. May change or be removed in a minor release.
-    public var origin: String?
+    /// Experimental: it may change or be removed in a minor release, and is
+    /// only visible to a file that imports the SDK with
+    /// `@_spi(Experimental) import FishAgent`.
+    ///
+    /// The origin to present for a public agent that restricts origins, for
+    /// example `"https://www.example.com"`. An app sends no origin by itself,
+    /// so such an agent refuses it without this. Use an origin you own from
+    /// the agent's list.
+    @_spi(Experimental) public var origin: String?
     /// The Fish API base URL. Leave unset outside of testing.
     public var serverUrl: URL?
     /// Short for `overrides.language`. An explicit override wins.
@@ -166,7 +187,6 @@ public struct SessionOptions: Sendable {
     public var microphone: Bool
 
     public init(
-        origin: String? = nil,
         serverUrl: URL? = nil,
         language: String? = nil,
         timezone: String? = nil,
@@ -180,7 +200,6 @@ public struct SessionOptions: Sendable {
         clientToolTimeout: TimeInterval = 15,
         microphone: Bool = true
     ) {
-        self.origin = origin
         self.serverUrl = serverUrl
         self.language = language
         self.timezone = timezone
