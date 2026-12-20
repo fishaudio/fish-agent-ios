@@ -36,9 +36,15 @@ jobs:
             swift package diagnose-api-breaking-changes "$latest"
           fi
 
-      # The host build above compiles for macOS; this compiles the iOS-only code.
+      # The host build above compiles for macOS; these compile the code that uses AVAudioSession.
       - name: Build for the iOS simulator
         run: xcodebuild build -scheme FishAgent -destination 'generic/platform=iOS Simulator' -quiet
+
+      - name: Build for the tvOS simulator
+        run: xcodebuild build -scheme FishAgent -destination 'generic/platform=tvOS Simulator' -quiet
+
+      - name: Build for the visionOS simulator
+        run: xcodebuild build -scheme FishAgent -destination 'generic/platform=visionOS Simulator' -quiet
 
       # The same tests on the system the SDK is for, with LiveKit's real room on it.
       - name: Test on an iOS simulator
