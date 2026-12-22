@@ -85,6 +85,15 @@ final class FakeTransport: Transport {
     var connectedWithMicrophone: Bool?
     var sent: [JSONValue] = []
     var micEnabled = true
+    var inputLevel: Float = 0
+    var outputLevel: Float = 0
+    var agentTap: AudioTap?
+    var microphoneTap: AudioTap?
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap) {
+        agentTap = agent
+        microphoneTap = microphone
+    }
+
     var connectError: Error?
     var micError: Error?
     var disconnectError: Error?

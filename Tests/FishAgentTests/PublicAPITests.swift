@@ -30,6 +30,8 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
     let made = Conversation(defaults: defaults, options: ConversationOptions(audioOutput: .speaker))
     _ = (made.status, made.mode, made.micMuted, made.audioOutput, made.messages, made.endReason)
     _ = (made.isSpeaking, made.sessionId, made.transcript)
+    let levels: (Float, Float) = (made.inputLevel, made.outputLevel)
+    _ = levels
 
     let id: String = try await conversation.startSession(.sessionToken(token)) { $0.microphone = true }
     _ = id
@@ -41,6 +43,12 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
     conversation.interrupt()
     conversation.setAudioOutput(.earpiece)
     conversation.registerClientTool("ping") { _, _ in nil }
+    conversation.setAgentAudioFrameListener { frame in
+        _ = (frame.samples.count, frame.sampleRate, frame.channelCount, frame.sampleCount, frame.data)
+    }
+    let listener: AudioFrameListener = { _ in }
+    conversation.setMicrophoneAudioFrameListener(listener)
+    conversation.setMicrophoneAudioFrameListener(nil)
     try await conversation.endSession()
 
     for message in conversation.messages { _ = (message.id, message.role, message.text, message.isFinal) }

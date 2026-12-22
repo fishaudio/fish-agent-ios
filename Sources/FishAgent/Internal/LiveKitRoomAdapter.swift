@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import LiveKit
 
@@ -18,6 +19,10 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
     private let post: AsyncStream<@MainActor @Sendable (RoomListener) -> Void>.Continuation
     private var pump: Task<Void, Never>?
     private var handlerRegistered = false
+    private let inputMeter = LevelRenderer()
+    private let outputMeter = LevelRenderer()
+    /// LiveKit taps the microphone for the whole process, not per room.
+    private var inputTapped = false
 
     override init() {
         (facts, post) = AsyncStream.makeStream()
@@ -34,7 +39,16 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
     deinit {
         // A stream does not end because its continuation goes away. Ending it lets the pump task finish.
         post.finish()
+        AudioManager.shared.remove(localAudioRenderer: inputMeter)
     }
+
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap) {
+        outputMeter.tap = agent
+        inputMeter.tap = microphone
+    }
+
+    var inputLevel: Float { inputMeter.meter.level }
+    var outputLevel: Float { outputMeter.meter.level }
 
     var state: RoomState {
         switch room.connectionState {
@@ -82,6 +96,12 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
     }
 
     func disconnect() async {
+        if inputTapped {
+            inputTapped = false
+            AudioManager.shared.remove(localAudioRenderer: inputMeter)
+        }
+        inputMeter.stop()
+        outputMeter.stop()
         await room.disconnect()
     }
 
@@ -96,6 +116,12 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
     func setMicrophoneEnabled(_ enabled: Bool) async throws {
         do {
             try await room.localParticipant.setMicrophone(enabled: enabled)
+            if enabled, !inputTapped {
+                inputTapped = true
+                AudioManager.shared.add(localAudioRenderer: inputMeter)
+            }
+            // A muted microphone may keep delivering what it hears.
+            inputMeter.muted = !enabled
         } catch let error as LiveKitError where error.type == .deviceAccessDenied {
             throw FishAgentError(.micPermissionDenied, "The microphone permission is not granted", underlyingError: error)
         }
@@ -149,10 +175,61 @@ extension LiveKitRoomAdapter: RoomDelegate {
     nonisolated func room(_: Room, participant _: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         guard publication.kind == .audio else { return }
         let isMicrophone = publication.source == .microphone
+        // The agent's speech. Background sound it plays comes as another source and is not metered.
+        if isMicrophone, let track = publication.track as? RemoteAudioTrack {
+            track.add(audioRenderer: outputMeter)
+        }
         post.yield { $0.roomDidSubscribeAudioTrack(isMicrophoneSource: isMicrophone) }
+    }
+
+    nonisolated func room(_: Room, participant _: RemoteParticipant, didUnsubscribeTrack publication: RemoteTrackPublication) {
+        guard publication.kind == .audio, publication.source == .microphone else { return }
+        (publication.track as? RemoteAudioTrack)?.remove(audioRenderer: outputMeter)
+        outputMeter.meter.reset()
     }
 
     nonisolated func room(_: Room, participant _: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType _: EncryptionType) {
         post.yield { $0.roomDidReceiveData(topic: topic, payload: data) }
+    }
+}
+
+/// One side of the call's audio, on LiveKit's audio threads: it feeds the
+/// level meter, and the app's frame listener when there is one.
+private final class LevelRenderer: NSObject, AudioRenderer, @unchecked Sendable {
+    let meter = AudioLevelMeter()
+    // Held while a buffer is handled, so that `muted`, `tap` and `stop()`
+    // take effect only between buffers: once one of them has returned, no
+    // listener is at work on audio it should not get. Recursive, because a
+    // listener may call back into the conversation.
+    private let lock = NSRecursiveLock()
+    private var isMuted = false
+    private var stopped = false
+    private var currentTap: AudioTap?
+
+    var muted: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return isMuted }
+        set {
+            lock.lock(); isMuted = newValue; lock.unlock()
+            if newValue { meter.reset() }
+        }
+    }
+
+    var tap: AudioTap? {
+        get { lock.lock(); defer { lock.unlock() }; return currentTap }
+        set { lock.lock(); currentTap = newValue; lock.unlock() }
+    }
+
+    /// The call is over. LiveKit may still deliver a buffer or two; they go nowhere.
+    func stop() {
+        lock.lock(); stopped = true; lock.unlock()
+        meter.reset()
+    }
+
+    func render(pcmBuffer: AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        if isMuted || stopped { return }
+        meter.update(pcmBuffer)
+        currentTap?.deliver(pcmBuffer)
     }
 }

@@ -37,6 +37,26 @@ public final class Conversation: ObservableObject {
 
     public var isSpeaking: Bool { mode == .speaking }
 
+    /// How loud the microphone is right now, from 0 to 1, to show the user that
+    /// they are heard. It is the RMS of the newest audio: silence reads 0 and a
+    /// full-scale sine wave 0.71. Speech stays far below full scale, so a meter
+    /// usually magnifies the value.
+    ///
+    /// It is not published, because it changes with every audio buffer, about
+    /// 100 times a second. Read it each time you draw, from a `TimelineView` or
+    /// a display link.
+    ///
+    /// It is 0 while the microphone is muted and when there is no call.
+    public var inputLevel: Float { liveSession?.inputLevel ?? 0 }
+
+    /// How loud the agent's voice is right now, for a waveform or an orb. It is
+    /// measured and read like `inputLevel`.
+    ///
+    /// It is the level of the agent's voice as it arrives, before the device's
+    /// volume. Background sound the agent plays is not counted. It is 0 while
+    /// the agent is silent and when there is no call.
+    public var outputLevel: Float { liveSession?.outputLevel ?? 0 }
+
     /// The ID of the current or last call's session.
     public var sessionId: String? { session?.sessionId }
 
@@ -61,6 +81,9 @@ public final class Conversation: ObservableObject {
     /// The start whose call holds the audio route.
     private var platformOwner: PendingStart?
     private var tools: [String: ClientToolHandler]
+    /// Each side's audio on its way to the app's frame listener. They outlive calls.
+    private let agentTap = AudioTap()
+    private let microphoneTap = AudioTap()
     private var streams: [UUID: AsyncStream<ConversationEvent>.Continuation] = [:]
 
     private var liveSession: AgentSession? {
@@ -218,7 +241,11 @@ public final class Conversation: ObservableObject {
                 options: options,
                 dependencies: SessionDependencies(
                     // Created only once a session token is in hand: a failed session request costs no room.
-                    makeTransport: { [environment] in environment.makeTransport() },
+                    makeTransport: { [environment, agentTap, microphoneTap] in
+                        let transport = environment.makeTransport()
+                        transport.setAudioTaps(agent: agentTap, microphone: microphoneTap)
+                        return transport
+                    },
                     tokens: environment.tokens,
                     scheduler: environment.scheduler,
                     onEvent: { [weak self] event in self?.handle(event, from: pending) }
@@ -368,6 +395,28 @@ public final class Conversation: ObservableObject {
         if platformOwner != nil {
             environment.applyAudioOutput(route, callActive: liveSession != nil)
         }
+    }
+
+    /// Hands the agent's audio to `listener` as PCM, frame by frame, to record
+    /// it, draw a waveform from the samples or analyse it. `nil` removes the
+    /// listener. It can be set at any time, also before the first call, and
+    /// stays for every later call.
+    ///
+    /// The frames are the agent's voice as it arrives. **The listener runs on
+    /// an audio thread** and the call's audio waits for it: copy the samples
+    /// and return. See `AudioFrameListener` and `AudioFrame`.
+    ///
+    /// Once this has returned, the listener it replaced is not called again.
+    public func setAgentAudioFrameListener(_ listener: AudioFrameListener?) {
+        agentTap.setListener(listener)
+    }
+
+    /// Hands the microphone's audio to `listener`, like
+    /// `setAgentAudioFrameListener(_:)` does for the agent's. The listener is
+    /// not called while the microphone is muted, nor during a call started
+    /// without the microphone until the first unmute.
+    public func setMicrophoneAudioFrameListener(_ listener: AudioFrameListener?) {
+        microphoneTap.setListener(listener)
     }
 
     /// Registers a client tool for the current call and every later one.

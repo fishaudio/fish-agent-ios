@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The call's audio as PCM.** `Conversation.setAgentAudioFrameListener(_:)` and `setMicrophoneAudioFrameListener(_:)` hand each side of a call's audio to a listener as `AudioFrame`s of 16-bit PCM, to record, draw or analyse it. The listener runs on an audio thread and a frame is valid only during the callback.
+- **Audio levels.** `Conversation.inputLevel` and `outputLevel` say how loud the microphone and the agent's voice are right now, from 0 to 1, for a meter or an orb. They are measured on the device from the call's audio and are not published: read them each time you draw.
+
 ## 1.0.0
 
 The first release. A headless SDK: `Conversation` with published state and an event stream, session tokens from a backend or a public agent, client tools, the microphone permission, and audio routing (`auto`, `speaker`, `earpiece`).

@@ -153,6 +153,9 @@ final class AgentSession: TransportDelegate {
 
     // MARK: - Audio
 
+    var inputLevel: Float { status == .ended ? 0 : transport.inputLevel }
+    var outputLevel: Float { status == .ended ? 0 : transport.outputLevel }
+
     /// After a start without the microphone, the first unmute captures and publishes it.
     func setMicMuted(_ muted: Bool) async throws {
         let previous = micMuted
