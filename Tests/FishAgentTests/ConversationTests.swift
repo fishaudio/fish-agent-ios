@@ -315,6 +315,32 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(id, "sess-1")
     }
 
+    func testAReleasedConversationKeepsTheSlotUntilItsCallHasEnded() async throws {
+        let firstEnvironment = FakeEnvironment()
+        var first: Conversation? = Conversation(defaults: SessionOptions(), options: ConversationOptions(), environment: firstEnvironment)
+        try await first!.startSession(auth)
+        let transport = firstEnvironment.transport
+        transport.holdDisconnect = true
+        first = nil
+        await settle()
+        XCTAssertEqual(transport.disconnectCalls, 1, "releasing the conversation hangs up")
+
+        // Several, so that one of them is likely to be given the released conversation's address.
+        let others = (0..<8).map { _ in make().0 }
+        for other in others {
+            let error = await failure { try await other.startSession(self.auth) }
+            XCTAssertEqual(error as? ConversationUsageError, .callAlreadyActive, "the first call is still ending")
+        }
+
+        transport.releaseDisconnect()
+        await settle()
+        let id = try await others[0].startSession(auth)
+        XCTAssertEqual(id, "sess-1")
+        let error = await failure { try await others[1].startSession(self.auth) }
+        XCTAssertEqual(error as? ConversationUsageError, .callAlreadyActive, "the old call's end did not free the new call's slot")
+        try await others[0].endSession()
+    }
+
     func testTheSlotIsFreeAgainAfterTheOtherSideEndsTheCall() async throws {
         let (first, firstEnvironment) = make()
         let (second, _) = make()

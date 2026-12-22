@@ -192,7 +192,7 @@ Slider(
 )
 ```
 
-It is a gain on the agent's audio in this conversation's calls and nothing else. The phone's volume setting and other apps' audio stay as they are, and the phone's volume buttons work on top of it. A value outside the range is brought into it. At 0 the call goes on as before: the agent still speaks and its transcript still arrives, only nothing is heard.
+It is a gain on the agent's audio in this conversation's calls and nothing else. The phone's volume setting and other apps' audio stay as they are, and the phone's volume buttons work on top of it. A value outside the range is brought into it. At 0 the call goes on as before: the agent still speaks and its transcript still arrives, only nothing is heard. `outputLevel` and the agent's audio frames are taken before the volume, so a lower volume does not lower them.
 
 ## Client tools
 
@@ -268,7 +268,7 @@ Each side has one listener, and `nil` removes it. A listener can be set at any t
 
 What each side delivers:
 
-- **The agent's** frames are its voice as it arrives.
+- **The agent's** frames are its voice as it arrives, before `outputVolume` is applied.
 - **The microphone's** frames are the audio as the phone captures it, as for `inputLevel`. The listener is not called while the microphone is muted, nor during a call started without the microphone until the first unmute.
 
 Frames carry no timestamps. To record both sides into one file, line them up by when they arrive.
