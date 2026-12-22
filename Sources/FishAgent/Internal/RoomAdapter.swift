@@ -64,4 +64,7 @@ protocol RoomAdapter: AnyObject, Sendable {
     var inputLevel: Float { get }
     /// How loud the agent's speech is right now, in [0, 1]. 0 while it is silent.
     var outputLevel: Float { get }
+    /// How loud remote audio plays, from 0 to 1. It holds for tracks that are
+    /// subscribed later too, a reconnect's among them.
+    func setOutputVolume(_ volume: Float)
 }

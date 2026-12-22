@@ -42,6 +42,8 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
     conversation.sendUserActivity()
     conversation.interrupt()
     conversation.setAudioOutput(.earpiece)
+    conversation.setOutputVolume(0.5)
+    let _: Float = conversation.outputVolume
     conversation.registerClientTool("ping") { _, _ in nil }
     conversation.setAgentAudioFrameListener { frame in
         _ = (frame.samples.count, frame.sampleRate, frame.channelCount, frame.sampleCount, frame.data)

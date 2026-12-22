@@ -67,6 +67,13 @@ struct CallScreen: View {
                 }
             }
             .buttonStyle(.bordered)
+            HStack {
+                Text("Agent volume").font(.footnote)
+                Slider(
+                    value: Binding(get: { Double(conversation.outputVolume) }, set: { conversation.setOutputVolume(Float($0)) }),
+                    in: 0...1
+                )
+            }
 
             if isLive {
                 // The levels change with every audio buffer and are not published:
@@ -291,6 +298,9 @@ struct CallScreen: View {
             case "msg": conversation.sendUserMessage(argument)
             case "interrupt": conversation.interrupt()
             case "route": conversation.setAudioOutput(AudioOutputRoute(rawValue: argument))
+            case "volume":
+                conversation.setOutputVolume(Float(argument) ?? 1)
+                log("volume \(conversation.outputVolume)")
             case "restart": await restartCall()
             case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(argument) ?? 1) * 1_000_000_000))
             case "audio": logAudioSession()

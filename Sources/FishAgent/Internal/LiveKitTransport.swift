@@ -180,6 +180,10 @@ final class LiveKitTransport: Transport, RoomListener {
     var inputLevel: Float { room.inputLevel }
     var outputLevel: Float { room.outputLevel }
 
+    func setOutputVolume(_ volume: Float) {
+        room.setOutputVolume(volume)
+    }
+
     func sendClientEvent(_ message: JSONValue) async throws {
         guard delegate != nil, room.state != .disconnected else {
             throw FishAgentError(.connectionFailed, "Session is not connected")

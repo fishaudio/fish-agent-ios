@@ -135,12 +135,13 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `sendUserMessage(_:audio:)` | A typed message. The agent answers in text only unless `audio` is true. |
 | `sendUserActivity()`, `interrupt()` | |
 | `setAudioOutput(_:)` | `.auto`, `.speaker` or `.earpiece`, during a call or before one. |
+| `outputVolume`, `setOutputVolume(_:)` | How loud the agent plays, from 0 to 1. See [The agent's volume](#the-agents-volume). |
 | `registerClientTool(_:handler:)` | For the current call and every later one. |
 | `setAgentAudioFrameListener(_:)`, `setMicrophoneAudioFrameListener(_:)` | Each side's audio as PCM. See [The call's audio as PCM](#the-calls-audio-as-pcm). |
 | `unregisterClientTool(_:)` | Removes a tool, for the current call and every later one. |
 | `registerFallbackClientTool(_:)` | The tool for calls no other tool handles; `nil` removes it. See [A fallback tool](#a-fallback-tool). |
 
-The first six are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput`.
+The first six and `outputVolume` are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput`.
 
 The same rules as the other SDKs:
 
@@ -179,6 +180,19 @@ Each call to `events()` makes a new stream, so several parts of an app can liste
 A session token shows only its `sessionId`. The rest of it is how the SDK joins the call.
 
 **Left out.** As in the React Native SDK, the browser-only members are not there: `startAudio`, `setOutputVolume`, `setInputDevice`, `setOutputDevice`, audio levels, and the screen wake lock. There is also no `getRoom()`: no LiveKit type appears in the SDK's API, so your app can move to a newer LiveKit 2.x without the SDK changing.
+
+## The agent's volume
+
+`conversation.setOutputVolume(0.5)` sets how loud the agent plays, from 0 (silent) to 1 (as its audio arrives, the default), for the current call and every later one. `outputVolume` is the current value and is `@Published`, so a slider can bind to it:
+
+```swift
+Slider(
+    value: Binding(get: { Double(conversation.outputVolume) }, set: { conversation.setOutputVolume(Float($0)) }),
+    in: 0...1
+)
+```
+
+It is a gain on the agent's audio in this conversation's calls and nothing else. The phone's volume setting and other apps' audio stay as they are, and the phone's volume buttons work on top of it. A value outside the range is brought into it. At 0 the call goes on as before: the agent still speaks and its transcript still arrives, only nothing is heard.
 
 ## Client tools
 

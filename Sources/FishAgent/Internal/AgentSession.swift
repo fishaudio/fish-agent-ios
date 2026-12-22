@@ -171,6 +171,10 @@ final class AgentSession: TransportDelegate {
 
     var inputLevel: Float { status == .ended ? 0 : transport.inputLevel }
     var outputLevel: Float { status == .ended ? 0 : transport.outputLevel }
+    func setOutputVolume(_ volume: Float) {
+        guard status != .ended else { return }
+        transport.setOutputVolume(volume)
+    }
 
     /// After a start without the microphone, the first unmute captures and publishes it.
     func setMicMuted(_ muted: Bool) async throws {

@@ -478,6 +478,46 @@ final class ConversationTests: XCTestCase {
         try await conversation.endSession()
     }
 
+    func testTheOutputVolumeAppliesToTheCallAndIsKeptForTheNextOne() async throws {
+        let (conversation, environment) = make()
+        XCTAssertEqual(conversation.outputVolume, 1)
+        try await conversation.startSession(auth)
+        XCTAssertEqual(environment.transport.outputVolumes, [1], "a new call plays at the conversation's volume")
+
+        conversation.setOutputVolume(0.25)
+        XCTAssertEqual(conversation.outputVolume, 0.25)
+        XCTAssertEqual(environment.transport.outputVolumes.last, 0.25)
+
+        conversation.setOutputVolume(7)
+        XCTAssertEqual(conversation.outputVolume, 1, "brought into the range")
+        conversation.setOutputVolume(-1)
+        XCTAssertEqual(conversation.outputVolume, 0)
+        conversation.setOutputVolume(.nan)
+        XCTAssertEqual(conversation.outputVolume, 0, "not a number: ignored")
+        XCTAssertEqual(environment.transport.outputVolumes, [1, 0.25, 1, 0])
+
+        try await conversation.endSession()
+        let first = environment.transport
+        conversation.setOutputVolume(0.5)
+        XCTAssertEqual(first.outputVolumes.count, 4, "the ended call is not touched")
+
+        try await conversation.startSession(auth)
+        XCTAssertEqual(environment.transport.outputVolumes, [0.5, 0.5], "set before the room is joined, and again once the call is up")
+        try await conversation.endSession()
+    }
+
+    func testAVolumeSetWhileTheCallIsStartingReachesThatCall() async throws {
+        let (conversation, environment) = make()
+        environment.nextTransport.holdConnect = true
+        let start = Task { try await conversation.startSession(self.auth) }
+        await settle()
+        conversation.setOutputVolume(0.3)
+        environment.transport.releaseConnect()
+        _ = try await start.value
+        XCTAssertEqual(environment.transport.outputVolumes.last, 0.3)
+        try await conversation.endSession()
+    }
+
     func testAToolRegisteredOnTheConversationServesThisCallAndLaterOnes() async throws {
         var defaults = SessionOptions()
         defaults.clientTools = ["from_defaults": { _, _ in "defaults" }]

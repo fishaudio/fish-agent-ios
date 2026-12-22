@@ -149,6 +149,10 @@ final class FakeTransport: Transport {
         micEnabled = enabled
     }
 
+    /// Every volume the transport was given, in order.
+    var outputVolumes: [Float] = []
+    func setOutputVolume(_ volume: Float) { outputVolumes.append(volume) }
+
     func sendClientEvent(_ message: JSONValue) async throws {
         if holdSends {
             await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
