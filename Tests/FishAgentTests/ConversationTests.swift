@@ -460,6 +460,105 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(results(environment.transport), ["per call", "defaults"], "per-call tools win")
     }
 
+    private func toolCall(_ tool: String, callId: String? = nil) -> JSONValue {
+        ["type": "client_tool.call", "callId": .string(callId ?? "call-\(tool)"), "toolName": .string(tool), "params": [:], "expectsResponse": true]
+    }
+
+    private func toolResults(_ transport: FakeTransport) -> [String] {
+        transport.toolResults.compactMap { $0["result"]?.stringValue }
+    }
+
+    func testAToolRegisteredWhileTheCallIsStartingIsUsedInThatCall() async throws {
+        let (conversation, environment) = make()
+        environment.nextTransport.holdConnect = true
+        let start = Task { try await conversation.startSession(self.auth) }
+        await settle()
+        XCTAssertEqual(conversation.status, .connecting)
+        conversation.registerClientTool("early") { _, _ in "early" }
+        conversation.registerFallbackClientTool { _, context in .string("fallback:\(context.toolName)") }
+        environment.transport.releaseConnect()
+        _ = try await start.value
+
+        environment.transport.agent(toolCall("early"))
+        environment.transport.agent(toolCall("unknown"))
+        await settle()
+        XCTAssertEqual(Set(toolResults(environment.transport)), ["early", "fallback:unknown"])
+        try await conversation.endSession()
+    }
+
+    func testAToolRegisteredOverADefaultStaysInLaterCalls() async throws {
+        var defaults = SessionOptions()
+        defaults.clientTools = ["tool": { _, _ in "defaults" }]
+        let (conversation, environment) = make(defaults: defaults)
+
+        try await conversation.startSession(auth)
+        conversation.registerClientTool("tool") { _, _ in "registered" }
+        environment.transport.agent(toolCall("tool"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["registered"])
+
+        try await conversation.endSession()
+        try await conversation.startSession(auth)
+        environment.transport.agent(toolCall("tool"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["registered"], "the default does not come back")
+        try await conversation.endSession()
+    }
+
+    func testAnUnregisteredToolIsGoneFromThisCallAndLaterOnes() async throws {
+        var defaults = SessionOptions()
+        defaults.clientTools = ["tool": { _, _ in "defaults" }]
+        let (conversation, environment) = make(defaults: defaults)
+
+        try await conversation.startSession(auth)
+        conversation.unregisterClientTool("tool")
+        conversation.unregisterClientTool("never registered")
+        environment.transport.agent(toolCall("tool"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["Tool is not registered"])
+        XCTAssertEqual(environment.transport.toolResults.first?["isError"]?.boolValue, true)
+
+        try await conversation.endSession()
+        try await conversation.startSession(auth)
+        environment.transport.agent(toolCall("tool"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["Tool is not registered"])
+        try await conversation.endSession()
+    }
+
+    func testTheFallbackToolServesEveryCallUntilItIsRemovedAndOneCallCanGoWithout() async throws {
+        var defaults = SessionOptions()
+        defaults.fallbackClientTool = { _, context in .string("defaults:\(context.toolName)") }
+        let (conversation, environment) = make(defaults: defaults)
+
+        try await conversation.startSession(auth)
+        environment.transport.agent(toolCall("a"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["defaults:a"])
+        conversation.registerFallbackClientTool { _, context in .string("registered:\(context.toolName)") }
+        environment.transport.agent(toolCall("b"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["defaults:a", "registered:b"])
+
+        try await conversation.endSession()
+        try await conversation.startSession(auth) { $0.fallbackClientTool = nil }
+        environment.transport.agent(toolCall("c"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["Tool is not registered"], "this call has none")
+
+        try await conversation.endSession()
+        try await conversation.startSession(auth)
+        environment.transport.agent(toolCall("d"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["registered:d"], "the next call has the conversation's again")
+
+        conversation.registerFallbackClientTool(nil)
+        environment.transport.agent(toolCall("e"))
+        await settle()
+        XCTAssertEqual(toolResults(environment.transport), ["registered:d", "Tool is not registered"])
+        try await conversation.endSession()
+    }
+
     func testReleasingTheConversationEndsItsEventStreams() async throws {
         var conversation: Conversation? = Conversation(defaults: SessionOptions(), options: ConversationOptions(), environment: FakeEnvironment())
         let stream = conversation!.events()

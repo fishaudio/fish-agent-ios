@@ -135,6 +135,8 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `sendUserActivity()`, `interrupt()` | |
 | `setAudioOutput(_:)` | `.auto`, `.speaker` or `.earpiece`, during a call or before one. |
 | `registerClientTool(_:handler:)` | For the current call and every later one. |
+| `unregisterClientTool(_:)` | Removes a tool, for the current call and every later one. |
+| `registerFallbackClientTool(_:)` | The tool for calls no other tool handles; `nil` removes it. See [A fallback tool](#a-fallback-tool). |
 
 The first six are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput`.
 
@@ -191,6 +193,23 @@ let conversation = Conversation(defaults: options)
 ```
 
 Arguments and results are `JSONValue`, which can be written with literals. Returning `nil` sends no result. Throwing reports a failure to the agent. Handlers do not run on the main actor; mark the closure `@MainActor` to touch the UI. The timeout and size rules are the ones in [Client tools](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/client-tools.md).
+
+`conversation.registerClientTool("name") { … }` adds or replaces a tool later, and `conversation.unregisterClientTool("name")` removes one. Both apply to the call in progress, to a call that is still starting, and to every later call. A call to a tool that is already running when the tool is removed finishes and sends its result.
+
+### A fallback tool
+
+A fallback tool answers every call to a tool that has no handler of its own. Use it when the tools are only known at run time, for example when your backend decides them:
+
+```swift
+var options = SessionOptions()
+options.fallbackClientTool = { params, tool in
+    try await toolRouter.run(tool.toolName, params)
+}
+```
+
+`conversation.registerFallbackClientTool(handler)` sets it later, and `nil` removes it. One call can have its own, or none: `startSession(auth) { $0.fallbackClientTool = nil }`.
+
+A tool with a handler of its own never reaches the fallback. The fallback follows the rules of any tool: it gets the same time, what it returns is the result, and throwing reports a failure. Without a fallback, a call to a tool that is not registered fails, and the agent is told "Tool is not registered".
 
 ## Audio
 

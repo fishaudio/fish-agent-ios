@@ -41,6 +41,10 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
     conversation.interrupt()
     conversation.setAudioOutput(.earpiece)
     conversation.registerClientTool("ping") { _, _ in nil }
+    conversation.unregisterClientTool("ping")
+    conversation.registerFallbackClientTool { _, context in .string(context.toolName) }
+    conversation.registerFallbackClientTool(nil)
+    try await conversation.startSession(.agentId("agent")) { $0.fallbackClientTool = nil }
     try await conversation.endSession()
 
     for message in conversation.messages { _ = (message.id, message.role, message.text, message.isFinal) }

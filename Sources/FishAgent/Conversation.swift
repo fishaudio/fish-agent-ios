@@ -53,6 +53,8 @@ public final class Conversation: ObservableObject {
         var published = false
         var result: Result<String, Error>?
         var waiters: [UUID: CheckedContinuation<String, Error>] = [:]
+        /// The tools of this start's call, from before the call exists.
+        var registry = ClientToolRegistry()
     }
 
     private var session: AgentSession?
@@ -61,6 +63,7 @@ public final class Conversation: ObservableObject {
     /// The start whose call holds the audio route.
     private var platformOwner: PendingStart?
     private var tools: [String: ClientToolHandler]
+    private var fallbackTool: ClientToolHandler?
     private var streams: [UUID: AsyncStream<ConversationEvent>.Continuation] = [:]
 
     private var liveSession: AgentSession? {
@@ -80,6 +83,7 @@ public final class Conversation: ObservableObject {
         self.environment = environment
         audioOutput = options.audioOutput
         tools = defaults.clientTools
+        fallbackTool = defaults.fallbackClientTool
     }
 
     deinit {
@@ -143,11 +147,15 @@ public final class Conversation: ObservableObject {
     private func beginStart(_ auth: SessionAuth, configure: ((inout SessionOptions) -> Void)?, after previous: PendingStart?) throws -> PendingStart {
         guard CallSlot.claim(self) else { throw ConversationUsageError.callAlreadyActive }
         var options = defaults
+        // The conversation's tools are the defaults' and what was registered,
+        // removed or replaced since. The per-call options go on top and win.
+        options.clientTools = [:]
+        options.fallbackClientTool = fallbackTool
         configure?(&options)
-        // Tools registered on the conversation apply to every call; the per-call options win.
         options.clientTools = tools.merging(options.clientTools) { _, perCall in perCall }
 
         let pending = PendingStart()
+        pending.registry = ClientToolRegistry(tools: options.clientTools, fallback: options.fallbackClientTool)
         starting = pending
         messages = []
         endReason = nil
@@ -222,7 +230,8 @@ public final class Conversation: ObservableObject {
                     tokens: environment.tokens,
                     scheduler: environment.scheduler,
                     onEvent: { [weak self] event in self?.handle(event, from: pending) }
-                )
+                ),
+                registry: pending.registry
             )
             // endSession may have run while the session was being set up.
             // That late session never becomes the conversation's: it is closed
@@ -370,10 +379,36 @@ public final class Conversation: ObservableObject {
         }
     }
 
-    /// Registers a client tool for the current call and every later one.
+    /// Registers a client tool for the current call and every later one. A
+    /// call that is still starting gets it too.
     public func registerClientTool(_ name: String, handler: @escaping ClientToolHandler) {
         tools[name] = handler
-        liveSession?.registerClientTool(name, handler: handler)
+        callRegistries.forEach { $0.tools[name] = handler }
+    }
+
+    /// Removes a client tool, for the current call and every later one. A name
+    /// that is not registered does nothing. A call to the tool that is already
+    /// running finishes and sends its result; later calls to that name go to
+    /// the fallback tool, or fail as "not registered".
+    public func unregisterClientTool(_ name: String) {
+        tools[name] = nil
+        callRegistries.forEach { $0.tools[name] = nil }
+    }
+
+    /// Sets the tool that answers every call to a tool with no handler of its
+    /// own, for the current call and every later one. `nil` removes it. See
+    /// `SessionOptions.fallbackClientTool`.
+    public func registerFallbackClientTool(_ handler: ClientToolHandler?) {
+        fallbackTool = handler
+        callRegistries.forEach { $0.fallback = handler }
+    }
+
+    /// The tools of the call in progress and of a call that is starting.
+    private var callRegistries: [ClientToolRegistry] {
+        var registries: [ClientToolRegistry] = []
+        if liveSession != nil, let sessionStart { registries.append(sessionStart.registry) }
+        if let starting, starting !== sessionStart { registries.append(starting.registry) }
+        return registries
     }
 
     /// Every transcript segment of the current or last call, in conversation
