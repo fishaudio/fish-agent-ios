@@ -136,6 +136,7 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `sendUserActivity()`, `interrupt()` | |
 | `setAudioOutput(_:)` | `.auto`, `.speaker` or `.earpiece`, during a call or before one. |
 | `registerClientTool(_:handler:)` | For the current call and every later one. |
+| `setAgentAudioFrameListener(_:)`, `setMicrophoneAudioFrameListener(_:)` | Each side's audio as PCM. See [The call's audio as PCM](#the-calls-audio-as-pcm). |
 
 The first six are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput`.
 
@@ -213,6 +214,31 @@ TimelineView(.animation) { _ in
 - They are not `@Published`: they change about 100 times a second. Read them each time you draw, from a `TimelineView` or a display link.
 - `inputLevel` is 0 while the microphone is muted. Both are 0 when there is no call.
 - `outputLevel` is the agent's voice as it arrives, before the device's volume. Background sound the agent plays is not counted.
+
+## The call's audio as PCM
+
+To record a call, draw a waveform from the samples or analyse the audio, set a listener for the agent's audio, the microphone's, or both:
+
+```swift
+conversation.setAgentAudioFrameListener { frame in
+    // On an audio thread: copy the samples and return.
+    recorder.offer(frame.data, sampleRate: frame.sampleRate, channelCount: frame.channelCount)
+}
+conversation.setMicrophoneAudioFrameListener(microphoneRecorder.listener)
+```
+
+An `AudioFrame` is a short piece of audio, 10 ms as a rule. `samples` holds 16-bit signed PCM with the channels interleaved, and `data` is a copy of it as bytes. `sampleRate` and `channelCount` say how to read it, and `sampleCount` is the number of samples per channel. Read the format from each frame: it is not the same for the two sides, and it can change between calls.
+
+**The listener runs on an audio thread**, about 100 times a second, and the call's audio waits for it to return. So it must be quick: no file or network access, no waiting for a lock, no work on the samples. Copy them, as above, and do the rest on a thread of your own. The frame and its `samples` are valid only until the listener returns, since the memory is used again for the audio that follows.
+
+Each side has one listener, and `nil` removes it. A listener can be set at any time, also before the first call, and it stays for every later call. Once the setter has returned, the listener it replaced is not called again, and no listener is called after `endSession()` has returned, until the next call. Called from another thread while a listener is at work, the setter waits for it to return. While no listener is set, the SDK does not copy or convert the audio.
+
+What each side delivers:
+
+- **The agent's** frames are its voice as it arrives.
+- **The microphone's** frames are the audio as the phone captures it, as for `inputLevel`. The listener is not called while the microphone is muted, nor during a call started without the microphone until the first unmute.
+
+Frames carry no timestamps. To record both sides into one file, line them up by when they arrive.
 
 ## Troubleshooting
 

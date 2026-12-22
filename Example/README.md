@@ -44,7 +44,7 @@ SIMCTL_CHILD_FISH_EXAMPLE_SCRIPT="start; wait 12; msg Where is my order?; wait 1
   xcrun simctl launch --console booted audio.fish.agent.example
 ```
 
-Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
+Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `frames <seconds>` (counts the audio frames of both sides and prints their format and peak), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
 
 ## What has been checked
 
@@ -79,4 +79,5 @@ The first run on a phone shows two more system prompts before the microphone one
 | A call ended by the backend ends the call in the app | Pass |
 | A public-agent request sends `Origin` when given and leaves it out otherwise | Pass (against a local server that echoes the headers) |
 | Audio levels during a call (2026-12-22) | Pass. `outputLevel` moves while the agent speaks and is 0 while it is silent; `inputLevel` moves with sound at the microphone and is 0 while muted; both are 0 after hanging up. |
+| Audio frame listeners during a call (2026-12-22) | Pass. About 100 frames a second on each side: the agent at 48 kHz stereo, the microphone at 48 kHz mono. No microphone frames while muted. |
 | The Release configuration builds | Pass (built, not run) |

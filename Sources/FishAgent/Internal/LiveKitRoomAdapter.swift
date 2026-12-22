@@ -42,6 +42,11 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
         AudioManager.shared.remove(localAudioRenderer: inputMeter)
     }
 
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap) {
+        outputMeter.tap = agent
+        inputMeter.tap = microphone
+    }
+
     var inputLevel: Float { inputMeter.meter.level }
     var outputLevel: Float { outputMeter.meter.level }
 
@@ -95,8 +100,8 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
             inputTapped = false
             AudioManager.shared.remove(localAudioRenderer: inputMeter)
         }
-        inputMeter.meter.reset()
-        outputMeter.meter.reset()
+        inputMeter.stop()
+        outputMeter.stop()
         await room.disconnect()
     }
 
@@ -188,11 +193,18 @@ extension LiveKitRoomAdapter: RoomDelegate {
     }
 }
 
-/// Feeds one meter from LiveKit's audio threads.
+/// One side of the call's audio, on LiveKit's audio threads: it feeds the
+/// level meter, and the app's frame listener when there is one.
 private final class LevelRenderer: NSObject, AudioRenderer, @unchecked Sendable {
     let meter = AudioLevelMeter()
-    private let lock = NSLock()
+    // Held while a buffer is handled, so that `muted`, `tap` and `stop()`
+    // take effect only between buffers: once one of them has returned, no
+    // listener is at work on audio it should not get. Recursive, because a
+    // listener may call back into the conversation.
+    private let lock = NSRecursiveLock()
     private var isMuted = false
+    private var stopped = false
+    private var currentTap: AudioTap?
 
     var muted: Bool {
         get { lock.lock(); defer { lock.unlock() }; return isMuted }
@@ -202,8 +214,22 @@ private final class LevelRenderer: NSObject, AudioRenderer, @unchecked Sendable 
         }
     }
 
+    var tap: AudioTap? {
+        get { lock.lock(); defer { lock.unlock() }; return currentTap }
+        set { lock.lock(); currentTap = newValue; lock.unlock() }
+    }
+
+    /// The call is over. LiveKit may still deliver a buffer or two; they go nowhere.
+    func stop() {
+        lock.lock(); stopped = true; lock.unlock()
+        meter.reset()
+    }
+
     func render(pcmBuffer: AVAudioPCMBuffer) {
-        if muted { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if isMuted || stopped { return }
         meter.update(pcmBuffer)
+        currentTap?.deliver(pcmBuffer)
     }
 }

@@ -295,6 +295,7 @@ struct CallScreen: View {
             case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(argument) ?? 1) * 1_000_000_000))
             case "audio": logAudioSession()
             case "levels": await logLevels(seconds: Double(argument) ?? 1)
+            case "frames": await logFrames(seconds: Double(argument) ?? 1)
             // Stands in for an app that plays its own audio: what a call has to give back afterwards.
             case "playback": try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             default: log("unknown command \(step)")
@@ -305,6 +306,37 @@ struct CallScreen: View {
     }
 
     #if DEBUG
+    /// Counts the audio frames of both sides for a while and prints what arrived.
+    private func logFrames(seconds: Double) async {
+        final class Side: @unchecked Sendable {
+            private let lock = NSLock()
+            private var frames = 0, samples = 0, sampleRate = 0, channelCount = 0, peak = 0
+            func add(_ frame: AudioFrame) {
+                var loudest = 0
+                for sample in frame.samples { loudest = max(loudest, abs(Int(sample))) }
+                lock.lock()
+                frames += 1
+                samples += frame.sampleCount
+                sampleRate = frame.sampleRate
+                channelCount = frame.channelCount
+                peak = max(peak, loudest)
+                lock.unlock()
+            }
+            var summary: String {
+                lock.lock(); defer { lock.unlock() }
+                return "frames=\(frames) samples=\(samples) rate=\(sampleRate) channels=\(channelCount) peak=\(peak)"
+            }
+        }
+        let agent = Side(), microphone = Side()
+        conversation.setAgentAudioFrameListener { agent.add($0) }
+        conversation.setMicrophoneAudioFrameListener { microphone.add($0) }
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        conversation.setAgentAudioFrameListener(nil)
+        conversation.setMicrophoneAudioFrameListener(nil)
+        log("frames agent \(agent.summary)")
+        log("frames microphone \(microphone.summary) over=\(seconds)s")
+    }
+
     /// Reads both levels 50 times a second and prints the loudest of each.
     private func logLevels(seconds: Double) async {
         var input: Float = 0, output: Float = 0

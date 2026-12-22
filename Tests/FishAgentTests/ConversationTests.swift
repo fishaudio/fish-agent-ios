@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import FishAgent
@@ -446,6 +447,35 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(environment.routes.count, count, "the ended call's audio is not touched")
         try await conversation.startSession(auth)
         XCTAssertEqual(environment.routes.last, "speaker live")
+    }
+
+    func testAudioFrameListenersServeEveryCallAndCanBeSetBeforeTheFirst() async throws {
+        final class Count: @unchecked Sendable { var agent = 0; var microphone = 0 }
+        let count = Count()
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4)!
+        buffer.frameLength = 4
+
+        let (conversation, environment) = make()
+        conversation.setAgentAudioFrameListener { _ in count.agent += 1 }
+        try await conversation.startSession(auth)
+        environment.transport.agentTap?.deliver(buffer)
+        environment.transport.microphoneTap?.deliver(buffer)
+        XCTAssertEqual([count.agent, count.microphone], [1, 0], "each side has its own listener")
+
+        conversation.setMicrophoneAudioFrameListener { _ in count.microphone += 1 }
+        environment.transport.microphoneTap?.deliver(buffer)
+        XCTAssertEqual([count.agent, count.microphone], [1, 1], "set during a call, it gets that call's audio")
+
+        try await conversation.endSession()
+        try await conversation.startSession(auth)
+        environment.transport.agentTap?.deliver(buffer)
+        XCTAssertEqual(count.agent, 2, "the next call's audio goes to the same listener")
+
+        conversation.setAgentAudioFrameListener(nil)
+        environment.transport.agentTap?.deliver(buffer)
+        XCTAssertEqual(count.agent, 2)
+        try await conversation.endSession()
     }
 
     func testAToolRegisteredOnTheConversationServesThisCallAndLaterOnes() async throws {

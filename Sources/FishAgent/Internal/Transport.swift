@@ -52,6 +52,8 @@ protocol Transport: AnyObject {
     /// Sends one message on `client-event`, reliably. Throws when it cannot be sent.
     func sendClientEvent(_ message: JSONValue) async throws
     /// How loud the microphone and the agent's speech are right now, each in [0, 1].
+    /// Where the call hands each side's audio, for the app's frame listeners. Set before `connect`.
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap)
     var inputLevel: Float { get }
     var outputLevel: Float { get }
 }

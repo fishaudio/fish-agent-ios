@@ -57,6 +57,9 @@ protocol RoomAdapter: AnyObject, Sendable {
     /// Captures and publishes the microphone, or mutes it. Throws when it cannot.
     func setMicrophoneEnabled(_ enabled: Bool) async throws
 
+    /// Where the room hands each side's audio, for the app's frame listeners. Set before `connect`.
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap)
+
     /// How loud the microphone is right now, in [0, 1]. 0 while nothing is captured.
     var inputLevel: Float { get }
     /// How loud the agent's speech is right now, in [0, 1]. 0 while it is silent.
