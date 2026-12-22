@@ -78,4 +78,5 @@ The first run on a phone shows two more system prompts before the microphone one
 | Mute and unmute during a call that started with the microphone | Pass |
 | A call ended by the backend ends the call in the app | Pass |
 | A public-agent request sends `Origin` when given and leaves it out otherwise | Pass (against a local server that echoes the headers) |
+| Audio levels during a call (2026-12-22) | Pass. `outputLevel` moves while the agent speaks and is 0 while it is silent; `inputLevel` moves with sound at the microphone and is 0 while muted; both are 0 after hanging up. |
 | The Release configuration builds | Pass (built, not run) |
