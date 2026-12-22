@@ -18,6 +18,8 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
     private let post: AsyncStream<@MainActor @Sendable (RoomListener) -> Void>.Continuation
     private var pump: Task<Void, Never>?
     private var handlerRegistered = false
+    /// Read from LiveKit's threads when a track arrives.
+    private let outputVolume = OutputVolume()
 
     override init() {
         (facts, post) = AsyncStream.makeStream()
@@ -101,6 +103,16 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
         }
     }
 
+    func setOutputVolume(_ volume: Float) {
+        outputVolume.value = volume
+        for participant in room.remoteParticipants.values {
+            for publication in participant.audioTracks {
+                // WebRTC's gain on the track. Setting it waits for WebRTC's signaling thread.
+                (publication.track as? RemoteAudioTrack)?.volume = Double(volume)
+            }
+        }
+    }
+
     /// LiveKit's reason for a disconnect, as the names the session acts on where one applies.
     fileprivate nonisolated static func reason(for error: LiveKitError?) -> String {
         guard let error else { return "CLIENT_INITIATED" }
@@ -148,11 +160,27 @@ extension LiveKitRoomAdapter: RoomDelegate {
 
     nonisolated func room(_: Room, participant _: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         guard publication.kind == .audio else { return }
+        // A track starts at full volume, also the one a reconnect brings.
+        let volume = outputVolume.value
+        if volume != 1, let track = publication.track as? RemoteAudioTrack {
+            track.volume = Double(volume)
+        }
         let isMicrophone = publication.source == .microphone
         post.yield { $0.roomDidSubscribeAudioTrack(isMicrophoneSource: isMicrophone) }
     }
 
     nonisolated func room(_: Room, participant _: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType _: EncryptionType) {
         post.yield { $0.roomDidReceiveData(topic: topic, payload: data) }
+    }
+}
+
+/// The volume for remote audio, shared between the main actor and LiveKit's threads.
+private final class OutputVolume: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Float = 1
+
+    var value: Float {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
     }
 }

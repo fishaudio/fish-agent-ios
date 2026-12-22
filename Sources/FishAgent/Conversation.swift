@@ -27,6 +27,8 @@ public final class Conversation: ObservableObject {
     @Published public private(set) var micMuted = false
     /// The route that was asked for. It is not the device audio is playing on right now.
     @Published public private(set) var audioOutput: AudioOutputRoute
+    /// How loud the agent plays, from 0 (silent) to 1 (as its audio arrives). Change it with `setOutputVolume(_:)`.
+    @Published public private(set) var outputVolume: Float = 1
     /// The chat log of the current call, streaming entries included (see
     /// `ChatMessage.isFinal`). It stays after the call ends and is emptied when
     /// the next call starts. For finished messages only, take
@@ -218,7 +220,12 @@ public final class Conversation: ObservableObject {
                 options: options,
                 dependencies: SessionDependencies(
                     // Created only once a session token is in hand: a failed session request costs no room.
-                    makeTransport: { [environment] in environment.makeTransport() },
+                    makeTransport: { [environment, weak self] in
+                        let transport = environment.makeTransport()
+                        // From the first sound: the agent can speak before the start returns.
+                        if let volume = self?.outputVolume, volume != 1 { transport.setOutputVolume(volume) }
+                        return transport
+                    },
                     tokens: environment.tokens,
                     scheduler: environment.scheduler,
                     onEvent: { [weak self] event in self?.handle(event, from: pending) }
@@ -233,6 +240,8 @@ public final class Conversation: ObservableObject {
             }
             session = started
             sessionStart = pending
+            // The volume may have changed while the call was starting.
+            started.setOutputVolume(outputVolume)
             pending.published = true
             // Mirror, do not assume: a start without the microphone joins muted.
             micMuted = started.micMuted
@@ -360,6 +369,20 @@ public final class Conversation: ObservableObject {
     /// Stops the agent's current reply.
     public func interrupt() {
         liveSession?.interrupt()
+    }
+
+    /// Sets how loud the agent plays, from 0 (silent) to 1 (as its audio
+    /// arrives), for the current call and every later one. A value outside
+    /// that range is brought into it, and a value that is not a number is
+    /// ignored. `outputVolume` has the new value when this returns.
+    ///
+    /// It is a gain on the agent's audio in this conversation's calls and
+    /// nothing else: the phone's volume setting and other apps' audio stay as
+    /// they are, and the phone's volume buttons work on top of it.
+    public func setOutputVolume(_ volume: Float) {
+        guard !volume.isNaN else { return }
+        outputVolume = min(max(volume, 0), 1)
+        liveSession?.setOutputVolume(outputVolume)
     }
 
     /// Changes where the agent's voice plays, now and for later calls.

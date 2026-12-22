@@ -173,6 +173,10 @@ final class LiveKitTransport: Transport, RoomListener {
         try await room.setMicrophoneEnabled(enabled)
     }
 
+    func setOutputVolume(_ volume: Float) {
+        room.setOutputVolume(volume)
+    }
+
     func sendClientEvent(_ message: JSONValue) async throws {
         guard delegate != nil, room.state != .disconnected else {
             throw FishAgentError(.connectionFailed, "Session is not connected")

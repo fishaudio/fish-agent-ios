@@ -61,6 +61,10 @@ final class FakeRoomAdapter: RoomAdapter {
         commands.append("mic \(enabled)")
     }
 
+    func setOutputVolume(_ volume: Float) {
+        commands.append("volume \(volume)")
+    }
+
     var audioReadyAttributes: [String] {
         commands.filter { $0.hasPrefix("attributes ") }.map { String($0.dropFirst("attributes ".count).split(separator: " ")[0]) }
     }

@@ -56,4 +56,7 @@ protocol RoomAdapter: AnyObject, Sendable {
     func publishData(_ payload: Data, topic: String) async throws
     /// Captures and publishes the microphone, or mutes it. Throws when it cannot.
     func setMicrophoneEnabled(_ enabled: Bool) async throws
+    /// How loud remote audio plays, from 0 to 1. It holds for tracks that are
+    /// subscribed later too, a reconnect's among them.
+    func setOutputVolume(_ volume: Float)
 }

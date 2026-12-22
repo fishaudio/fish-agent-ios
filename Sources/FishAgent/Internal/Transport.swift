@@ -49,6 +49,8 @@ protocol Transport: AnyObject {
     func connect(sessionToken: SessionToken, delegate: TransportDelegate, microphone: Bool) async throws
     func disconnect() async throws
     func setMicEnabled(_ enabled: Bool) async throws
+    /// How loud the agent plays, from 0 to 1. Can be set before `connect`.
+    func setOutputVolume(_ volume: Float)
     /// Sends one message on `client-event`, reliably. Throws when it cannot be sent.
     func sendClientEvent(_ message: JSONValue) async throws
 }

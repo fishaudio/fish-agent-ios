@@ -1,6 +1,6 @@
 # Fish Agent iOS example
 
-One screen that starts a voice call with an agent, shows the conversation, and lets you type, mute, switch the audio output and hang up. It uses the Swift package at the root of this repository.
+One screen that starts a voice call with an agent, shows the conversation, and lets you type, mute, switch the audio output, set the agent's volume and hang up. It uses the Swift package at the root of this repository.
 
 The app never holds the Fish API key. It asks a backend for a session token and passes the response to the SDK.
 
@@ -43,7 +43,7 @@ SIMCTL_CHILD_FISH_EXAMPLE_SCRIPT="start; wait 12; msg Where is my order?; wait 1
   xcrun simctl launch --console booted audio.fish.agent.example
 ```
 
-Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
+Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `volume <0 to 1>` (the agent's volume), `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
 
 ## What has been checked
 
@@ -77,4 +77,5 @@ The first run on a phone shows two more system prompts before the microphone one
 | Mute and unmute during a call that started with the microphone | Pass |
 | A call ended by the backend ends the call in the app | Pass |
 | A public-agent request sends `Origin` when given and leaves it out otherwise | Pass (against a local server that echoes the headers) |
+| The agent's volume set to 0 before a call and to 1 during it (2026-12-22) | The call goes on and the agent's audio still arrives in full at volume 0 (read from its level, in a build that also had the level meter). Whether the loudspeaker was silent was not measured: nobody listened. |
 | The Release configuration builds | Pass (built, not run) |
