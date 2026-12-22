@@ -60,6 +60,10 @@ public final class Conversation: ObservableObject {
     private var starting: PendingStart?
     /// The start whose call holds the audio route.
     private var platformOwner: PendingStart?
+    /// This conversation's claim on the one call an app can have. Not the
+    /// conversation itself: its call is still ending after it is released,
+    /// and a new conversation can then be given the same address.
+    private let slot = CallSlot.Claim()
     private var tools: [String: ClientToolHandler]
     private var streams: [UUID: AsyncStream<ConversationEvent>.Continuation] = [:]
 
@@ -88,12 +92,12 @@ public final class Conversation: ObservableObject {
         for stream in streams.values { stream.finish() }
         let session = session
         let environment = environment
-        let id = ObjectIdentifier(self)
+        let slot = slot
         Task { @MainActor in
             guard let session, session.status != .ended else { return }
             try? await session.end()
             environment.callDidEnd()
-            CallSlot.release(id)
+            CallSlot.release(slot)
         }
     }
 
@@ -141,7 +145,7 @@ public final class Conversation: ObservableObject {
     }
 
     private func beginStart(_ auth: SessionAuth, configure: ((inout SessionOptions) -> Void)?, after previous: PendingStart?) throws -> PendingStart {
-        guard CallSlot.claim(self) else { throw ConversationUsageError.callAlreadyActive }
+        guard CallSlot.claim(slot) else { throw ConversationUsageError.callAlreadyActive }
         var options = defaults
         configure?(&options)
         // Tools registered on the conversation apply to every call; the per-call options win.
@@ -297,7 +301,7 @@ public final class Conversation: ObservableObject {
         }
         // The slot stays claimed while a newer start of this conversation is on its way.
         if starting == nil || starting === owner, liveSession == nil {
-            CallSlot.release(ObjectIdentifier(self))
+            CallSlot.release(slot)
         }
     }
 
