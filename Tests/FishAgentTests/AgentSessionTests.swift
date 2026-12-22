@@ -232,6 +232,108 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertEqual(harness.transport.toolResults.first?["result"]?.stringValue, "ok")
     }
 
+    // MARK: - The fallback tool, and removing a tool
+
+    func testACallToAToolWithoutAHandlerGoesToTheFallbackWithItsName() async throws {
+        let harness = SessionHarness()
+        var options = SessionOptions()
+        options.fallbackClientTool = { _, context in .string("fallback for \(context.toolName)") }
+        _ = try await harness.start(options)
+        harness.transport.agent(toolCall("anything"))
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.first?["result"]?.stringValue, "fallback for anything")
+        XCTAssertNotEqual(harness.transport.toolResults.first?["isError"]?.boolValue, true)
+        XCTAssertTrue(errorCodes(harness.takeEvents()).isEmpty)
+    }
+
+    func testARegisteredToolWinsOverTheFallback() async throws {
+        let harness = SessionHarness()
+        var options = SessionOptions()
+        options.clientTools = ["known": { _, _ in "known" }]
+        options.fallbackClientTool = { _, _ in "fallback" }
+        _ = try await harness.start(options)
+        harness.transport.agent(toolCall("known"))
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.first?["result"]?.stringValue, "known")
+    }
+
+    func testAFallbackThatThrowsReportsAFailure() async throws {
+        struct Broken: Error {}
+        let harness = SessionHarness()
+        var options = SessionOptions()
+        options.fallbackClientTool = { _, _ in throw Broken() }
+        _ = try await harness.start(options)
+        _ = harness.takeEvents()
+        harness.transport.agent(toolCall("anything"))
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.first?["isError"]?.boolValue, true)
+        XCTAssertEqual(errorCodes(harness.takeEvents()), [.toolFailed])
+    }
+
+    func testAFallbackThatReturnsNothingSendsANullResult() async throws {
+        let harness = SessionHarness()
+        var options = SessionOptions()
+        options.fallbackClientTool = { _, _ in nil }
+        _ = try await harness.start(options)
+        harness.transport.agent(toolCall("anything"))
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.count, 1)
+        XCTAssertNotEqual(harness.transport.toolResults.first?["isError"]?.boolValue, true)
+    }
+
+    func testAFallbackTimesOutLikeAnyTool() async throws {
+        let harness = SessionHarness()
+        var options = SessionOptions()
+        options.fallbackClientTool = { _, _ in
+            try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+            return "late"
+        }
+        _ = try await harness.start(options)
+        _ = harness.takeEvents()
+        harness.transport.agent(toolCall("anything", timeoutMs: 2000))
+        await harness.scheduler.advance(by: 1800)
+        XCTAssertEqual(harness.transport.toolResults.first?["isError"]?.boolValue, true)
+        XCTAssertEqual(errorCodes(harness.takeEvents()), [.toolTimeout])
+    }
+
+    func testWithoutAFallbackAnUnregisteredToolFailsAsBefore() async throws {
+        let harness = SessionHarness()
+        _ = try await harness.start()
+        _ = harness.takeEvents()
+        harness.transport.agent(toolCall("unknown"))
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.first?["result"]?.stringValue, "Tool is not registered")
+        XCTAssertEqual(harness.transport.toolResults.first?["isError"]?.boolValue, true)
+        XCTAssertEqual(errorCodes(harness.takeEvents()), [.toolFailed])
+    }
+
+    func testAToolRemovedWhileItRunsStillSendsItsResultAndLaterCallsGoToTheFallback() async throws {
+        let harness = SessionHarness()
+        let gate = Gate()
+        var options = SessionOptions()
+        options.clientTools = ["slow": { _, _ in
+            await gate.wait()
+            return "slow"
+        }]
+        options.fallbackClientTool = { _, _ in "fallback" }
+        let session = try await harness.start(options)
+        harness.transport.agent(toolCall("slow", callId: "call-1"))
+        await settle()
+        session.unregisterClientTool("slow")
+        harness.transport.agent(toolCall("slow", callId: "call-2"))
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.compactMap { $0["result"]?.stringValue }, ["fallback"])
+        await gate.open()
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.compactMap { $0["result"]?.stringValue }, ["fallback", "slow"])
+        XCTAssertEqual(harness.transport.toolResults.last?["callId"]?.stringValue, "call-1")
+
+        session.registerFallbackClientTool(nil)
+        harness.transport.agent(toolCall("slow", callId: "call-3"))
+        await settle()
+        XCTAssertEqual(harness.transport.toolResults.last?["result"]?.stringValue, "Tool is not registered")
+    }
+
     func testAnswersAtTheDeadlineEvenWhenTheHandlerIgnoresCancellation() async throws {
         let harness = SessionHarness()
         var options = SessionOptions()

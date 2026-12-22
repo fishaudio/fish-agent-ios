@@ -4,6 +4,10 @@
 
 - **The call's audio as PCM.** `Conversation.setAgentAudioFrameListener(_:)` and `setMicrophoneAudioFrameListener(_:)` hand each side of a call's audio to a listener as `AudioFrame`s of 16-bit PCM, to record, draw or analyse it. The listener runs on an audio thread and a frame is valid only during the callback.
 - **Audio levels.** `Conversation.inputLevel` and `outputLevel` say how loud the microphone and the agent's voice are right now, from 0 to 1, for a meter or an orb. They are measured on the device from the call's audio and are not published: read them each time you draw.
+- **A fallback client tool.** `SessionOptions.fallbackClientTool` and `Conversation.registerFallbackClientTool(_:)` set one tool that answers every call to a tool with no handler of its own. The tool's name is in `ClientToolContext.toolName`. Without a fallback, such a call fails as before.
+- **`Conversation.unregisterClientTool(_:)`** removes a tool, for the current call and every later one.
+- **Fixed:** a tool registered with `registerClientTool` while a call was still starting was not used in that call.
+- **Fixed:** a tool registered with `registerClientTool` under the name of a tool in the conversation's default options replaced it only in the call in progress. The default came back with the next call.
 
 ## 1.0.0
 

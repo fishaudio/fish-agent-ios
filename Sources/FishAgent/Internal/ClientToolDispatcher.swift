@@ -13,11 +13,25 @@ struct ClientToolCall: Sendable {
     let timeoutMs: Double?
 }
 
+/// The tools one call can use. The conversation changes it while the call
+/// starts and runs; the dispatcher reads it when a tool is called.
+@MainActor
+final class ClientToolRegistry {
+    var tools: [String: ClientToolHandler]
+    /// Answers every call to a tool that has no handler of its own.
+    var fallback: ClientToolHandler?
+
+    init(tools: [String: ClientToolHandler] = [:], fallback: ClientToolHandler? = nil) {
+        self.tools = tools
+        self.fallback = fallback
+    }
+}
+
 /// Runs client tools and answers the agent.
 /// Port of packages/client/src/session/toolDispatcher.ts.
 @MainActor
 final class ClientToolDispatcher {
-    private var tools: [String: ClientToolHandler]
+    private let registry: ClientToolRegistry
     private let fallbackTimeoutMs: Int
     private let scheduler: Scheduler
     private let send: @MainActor (JSONValue) async throws -> Void
@@ -27,13 +41,13 @@ final class ClientToolDispatcher {
     private var stopped = false
 
     init(
-        tools: [String: ClientToolHandler],
+        registry: ClientToolRegistry,
         fallbackTimeoutMs: Int,
         scheduler: Scheduler,
         send: @escaping @MainActor (JSONValue) async throws -> Void,
         onError: @escaping @MainActor (FishAgentError) -> Void
     ) {
-        self.tools = tools
+        self.registry = registry
         self.fallbackTimeoutMs = fallbackTimeoutMs
         self.scheduler = scheduler
         self.send = send
@@ -41,7 +55,16 @@ final class ClientToolDispatcher {
     }
 
     func register(_ name: String, handler: @escaping ClientToolHandler) {
-        tools[name] = handler
+        registry.tools[name] = handler
+    }
+
+    /// A call to this tool that is already running finishes and sends its result.
+    func unregister(_ name: String) {
+        registry.tools[name] = nil
+    }
+
+    func setFallback(_ handler: ClientToolHandler?) {
+        registry.fallback = handler
     }
 
     /// The session ended: stop every handler and send nothing more.
@@ -52,7 +75,8 @@ final class ClientToolDispatcher {
     }
 
     func dispatch(_ call: ClientToolCall) {
-        guard let handler = tools[call.toolName] else {
+        // A tool with a handler of its own never reaches the fallback.
+        guard let handler = registry.tools[call.toolName] ?? registry.fallback else {
             onError(FishAgentError(.toolFailed, "Client tool \"\(call.toolName)\" is not registered"))
             if call.expectsResponse {
                 Task { await self.reply(callId: call.callId, result: "Tool is not registered", isError: true) }
