@@ -68,6 +68,17 @@ struct CallScreen: View {
             }
             .buttonStyle(.bordered)
 
+            if isLive {
+                // The levels change with every audio buffer and are not published:
+                // a timeline reads them each time the screen is drawn.
+                TimelineView(.animation) { _ in
+                    VStack(alignment: .leading, spacing: 4) {
+                        LevelBar(label: "You", level: conversation.inputLevel)
+                        LevelBar(label: "Agent", level: conversation.outputLevel)
+                    }
+                }
+            }
+
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -283,6 +294,7 @@ struct CallScreen: View {
             case "restart": await restartCall()
             case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(argument) ?? 1) * 1_000_000_000))
             case "audio": logAudioSession()
+            case "levels": await logLevels(seconds: Double(argument) ?? 1)
             // Stands in for an app that plays its own audio: what a call has to give back afterwards.
             case "playback": try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             default: log("unknown command \(step)")
@@ -293,12 +305,42 @@ struct CallScreen: View {
     }
 
     #if DEBUG
+    /// Reads both levels 50 times a second and prints the loudest of each.
+    private func logLevels(seconds: Double) async {
+        var input: Float = 0, output: Float = 0
+        let samples = max(1, Int(seconds * 50))
+        for _ in 0 ..< samples {
+            input = max(input, conversation.inputLevel)
+            output = max(output, conversation.outputLevel)
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        log("levels input=\(String(format: "%.3f", input)) output=\(String(format: "%.3f", output)) over=\(seconds)s")
+    }
+
     private func logAudioSession() {
         let session = AVAudioSession.sharedInstance()
         log("audio category=\(session.category.rawValue) mode=\(session.mode.rawValue) options=\(session.categoryOptions.rawValue) "
             + "outputs=\(session.currentRoute.outputs.map(\.portType.rawValue))")
     }
     #endif
+}
+
+/// A level meter. Speech stays far below full scale, so the level is magnified.
+private struct LevelBar: View {
+    let label: String
+    let level: Float
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(label).font(.caption).frame(width: 44, alignment: .leading)
+            GeometryReader { space in
+                Capsule().fill(Color.secondary.opacity(0.2))
+                Capsule().fill(Color.accentColor)
+                    .frame(width: space.size.width * CGFloat(min(1, level * 4)))
+            }
+            .frame(height: 6)
+        }
+    }
 }
 
 #if DEBUG

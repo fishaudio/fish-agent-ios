@@ -8,6 +8,8 @@ final class FakeRoomAdapter: RoomAdapter {
     weak var listener: RoomListener?
     var state: RoomState = .disconnected
     var remoteParticipantCount = 0
+    var inputLevel: Float = 0
+    var outputLevel: Float = 0
     var remoteAttributes: [[String: String]] = []
 
     /// Every command, in order: `connect`, `disconnect`, `attributes <value> @<state>`, `data <json>`, `mic true|false`.

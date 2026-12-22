@@ -28,6 +28,7 @@ The app never holds the Fish API key. It asks a backend for a session token and 
 
 - `startCall` fetches a session token and starts the call. The SDK asks for the microphone permission.
 - The view reads `status`, `mode`, `micMuted` and `messages` straight from the `Conversation`.
+- The two bars under the buttons read `inputLevel` and `outputLevel` each time the screen is drawn.
 - The `get_device_info` client tool is passed when the `Conversation` is created. Add a client tool with that name to your agent to see it called.
 - `startPublicCall` shows a public agent, which needs no backend.
 
@@ -43,7 +44,7 @@ SIMCTL_CHILD_FISH_EXAMPLE_SCRIPT="start; wait 12; msg Where is my order?; wait 1
   xcrun simctl launch --console booted audio.fish.agent.example
 ```
 
-Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
+Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
 
 ## What has been checked
 

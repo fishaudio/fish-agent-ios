@@ -127,6 +127,7 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `endReason: EndReason?` | Why the last call ended. |
 | `events() -> AsyncStream<ConversationEvent>` | What happened. Each call returns a stream of its own; see below. |
 | `sessionId`, `isSpeaking` | |
+| `inputLevel: Float`, `outputLevel: Float` | How loud the microphone and the agent's voice are right now, from 0 to 1. See [Audio levels](#audio-levels). |
 | `transcript: [TranscriptSegment]` | Every transcript segment of the current or last call, in conversation order. A snapshot, later segments are not added to it. |
 | `startSession(_:configure:) async throws -> String` | Starts a call. Returns the session ID once connected. |
 | `endSession() async throws` | Hangs up. Safe at any time. |
@@ -197,6 +198,21 @@ Arguments and results are `JSONValue`, which can be written with literals. Retur
 LiveKit configures, activates and deactivates the app's audio session by itself as a call's audio starts and stops. The SDK does not touch activation. It states a route preference, and when the call ends it puts the session's category, mode and options back to what your app had before the call. LiveKit leaves the call category behind, and other audio in the app would otherwise play quieter and ignore the silent switch.
 
 During a call the session is `playAndRecord`, in video-chat mode on the speaker and voice-chat mode on the receiver. If your app plays other audio, expect its audio session to be reconfigured for the length of a call. The SDK does not activate the session again afterwards: an app that was playing starts its playback again itself.
+
+## Audio levels
+
+`inputLevel` and `outputLevel` say how loud the microphone and the agent's voice are right now, for a meter, a waveform or an orb that moves with the voice.
+
+```swift
+TimelineView(.animation) { _ in
+    Circle().scaleEffect(1 + CGFloat(conversation.outputLevel) * 2)
+}
+```
+
+- Each is the RMS of the newest audio, from 0 to 1. Silence reads 0 and a full-scale sine wave 0.71. Speech stays far below full scale, so a meter usually magnifies the value.
+- They are not `@Published`: they change about 100 times a second. Read them each time you draw, from a `TimelineView` or a display link.
+- `inputLevel` is 0 while the microphone is muted. Both are 0 when there is no call.
+- `outputLevel` is the agent's voice as it arrives, before the device's volume. Background sound the agent plays is not counted.
 
 ## Troubleshooting
 

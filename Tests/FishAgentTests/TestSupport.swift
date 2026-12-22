@@ -85,6 +85,8 @@ final class FakeTransport: Transport {
     var connectedWithMicrophone: Bool?
     var sent: [JSONValue] = []
     var micEnabled = true
+    var inputLevel: Float = 0
+    var outputLevel: Float = 0
     var connectError: Error?
     var micError: Error?
     var disconnectError: Error?

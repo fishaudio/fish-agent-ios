@@ -51,6 +51,9 @@ protocol Transport: AnyObject {
     func setMicEnabled(_ enabled: Bool) async throws
     /// Sends one message on `client-event`, reliably. Throws when it cannot be sent.
     func sendClientEvent(_ message: JSONValue) async throws
+    /// How loud the microphone and the agent's speech are right now, each in [0, 1].
+    var inputLevel: Float { get }
+    var outputLevel: Float { get }
 }
 
 /// Something scheduled that can be called off.

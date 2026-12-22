@@ -173,6 +173,20 @@ final class ConversationTests: XCTestCase {
         XCTAssertFalse(conversation.micMuted)
     }
 
+    func testTheLevelsAreTheLiveCallsAndZeroOtherwise() async throws {
+        let (conversation, environment) = make()
+        XCTAssertEqual(conversation.inputLevel, 0)
+        XCTAssertEqual(conversation.outputLevel, 0)
+        try await conversation.startSession(auth)
+        environment.transport.inputLevel = 0.2
+        environment.transport.outputLevel = 0.6
+        XCTAssertEqual(conversation.inputLevel, 0.2)
+        XCTAssertEqual(conversation.outputLevel, 0.6)
+        try await conversation.endSession()
+        XCTAssertEqual(conversation.inputLevel, 0)
+        XCTAssertEqual(conversation.outputLevel, 0)
+    }
+
     // MARK: - Ending
 
     func testHangingUpEndsTheCallAndPutsTheAudioBack() async throws {

@@ -37,6 +37,26 @@ public final class Conversation: ObservableObject {
 
     public var isSpeaking: Bool { mode == .speaking }
 
+    /// How loud the microphone is right now, from 0 to 1, to show the user that
+    /// they are heard. It is the RMS of the newest audio: silence reads 0 and a
+    /// full-scale sine wave 0.71. Speech stays far below full scale, so a meter
+    /// usually magnifies the value.
+    ///
+    /// It is not published, because it changes with every audio buffer, about
+    /// 100 times a second. Read it each time you draw, from a `TimelineView` or
+    /// a display link.
+    ///
+    /// It is 0 while the microphone is muted and when there is no call.
+    public var inputLevel: Float { liveSession?.inputLevel ?? 0 }
+
+    /// How loud the agent's voice is right now, for a waveform or an orb. It is
+    /// measured and read like `inputLevel`.
+    ///
+    /// It is the level of the agent's voice as it arrives, before the device's
+    /// volume. Background sound the agent plays is not counted. It is 0 while
+    /// the agent is silent and when there is no call.
+    public var outputLevel: Float { liveSession?.outputLevel ?? 0 }
+
     /// The ID of the current or last call's session.
     public var sessionId: String? { session?.sessionId }
 
