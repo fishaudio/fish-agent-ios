@@ -8,7 +8,7 @@ It has no UI. You build the screen; the SDK gives you the state to show.
 
 ## Requirements
 
-- **iOS 15 or later.**
+- **iOS 15 or later.** The same package also runs on **macOS 12**, **tvOS 17** and **visionOS 26** or later (see [Other Apple platforms](#other-apple-platforms)).
 - **Xcode 16.3 or later.** The SDK is built on LiveKit's Swift SDK, which needs Swift 6.1 tools.
 - **Your own backend** to create session tokens, or a public agent (see [Starting a session](#starting-a-session)). Do not ship an API key inside an app.
 - **Tested with** LiveKit's Swift SDK 2.19.0 on an iPhone 12 with iOS 26.6 and an iPhone 16 simulator with iOS 18.5. Other versions may work but are untested.
@@ -30,6 +30,18 @@ Add two things to the app's `Info.plist`:
 
 - `NSMicrophoneUsageDescription`, the sentence iOS shows when it asks for the microphone. iOS ends an app that uses the microphone without it.
 - The `audio` background mode (`UIBackgroundModes`), so a call continues in the background and with the screen locked.
+
+### Other Apple platforms
+
+The API is the same on every platform. What differs is the `Info.plist` and the audio:
+
+- **macOS:** `NSMicrophoneUsageDescription`. A sandboxed app also needs the `com.apple.security.device.audio-input` and `com.apple.security.network.client` entitlements. macOS has no audio session: the SDK leaves the output to the system.
+- **tvOS:** `NSMicrophoneUsageDescription`. The microphone comes from a connected iPhone or iPad (Continuity) or a headset.
+- **visionOS:** `NSMicrophoneUsageDescription`. visionOS 26 is the lowest version LiveKit's Swift SDK builds for.
+
+`setAudioOutput` and `ConversationOptions.audioOutput` change the output only on an iPhone or iPad. Elsewhere the route is recorded in `audioOutput` and the system chooses the output. On tvOS and visionOS the SDK still puts the audio session's category back after a call, as on iOS.
+
+No call has been checked yet on a Mac, an Apple TV or a Vision Pro: the SDK is built for them and its tests run on the Mac.
 
 ## Starting a session
 
@@ -134,7 +146,7 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `setMicMuted(_:) async throws` | |
 | `sendUserMessage(_:audio:)` | A typed message. The agent answers in text only unless `audio` is true. |
 | `sendUserActivity()`, `interrupt()` | |
-| `setAudioOutput(_:)` | `.auto`, `.speaker` or `.earpiece`, during a call or before one. |
+| `setAudioOutput(_:)` | `.auto`, `.speaker` or `.earpiece`, during a call or before one. iPhone and iPad only; elsewhere it is recorded and has no effect. |
 | `outputVolume`, `setOutputVolume(_:)` | How loud the agent plays, from 0 to 1. See [The agent's volume](#the-agents-volume). |
 | `registerClientTool(_:handler:)` | For the current call and every later one. |
 | `setAgentAudioFrameListener(_:)`, `setMicrophoneAudioFrameListener(_:)` | Each side's audio as PCM. See [The call's audio as PCM](#the-calls-audio-as-pcm). |
