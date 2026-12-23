@@ -11,7 +11,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-15
+    # Xcode 26. With the Xcode 16.4 of macos-15, SwiftPM picks LiveKit 2.19.0
+    # (later ones need Swift tools 6.2), the API comparison below cannot read
+    # LiveKit's binary module, and visionOS does not build.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
