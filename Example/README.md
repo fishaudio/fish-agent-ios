@@ -29,7 +29,8 @@ The app never holds the Fish API key. It asks a backend for a session token and 
 - `startCall` fetches a session token and starts the call. The SDK asks for the microphone permission.
 - The view reads `status`, `mode`, `micMuted` and `messages` straight from the `Conversation`.
 - The two bars under the buttons read `inputLevel` and `outputLevel` each time the screen is drawn.
-- The `get_device_info` client tool is passed when the `Conversation` is created. Add a client tool with that name to your agent to see it called.
+- The `get_device_info` client tool is passed when the `Conversation` is created. Add a client tool with that name to your agent to see it called. Any other client tool of the agent is answered by the fallback tool.
+- The switch turns muted-speech detection on from the next launch (it is an option of the `Conversation`). With it on, talking while muted shows "You are muted".
 - `startPublicCall` shows a public agent, which needs no backend.
 
 `Info.plist` has what an app of your own needs too: `NSMicrophoneUsageDescription`, and the `audio` background mode so a call continues in the background. `NSAllowsLocalNetworking` is for the local backend over plain http during development. Remove it in an app of your own.
@@ -44,7 +45,7 @@ SIMCTL_CHILD_FISH_EXAMPLE_SCRIPT="start; wait 12; msg Where is my order?; wait 1
   xcrun simctl launch --console booted audio.fish.agent.example
 ```
 
-Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `volume <0 to 1>` (the agent's volume), `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `frames <seconds>` (counts the audio frames of both sides and prints their format and peak), `playback` (sets the audio session the way an app that plays its own audio would). `FISH_AGENT_TOKEN_URL` overrides the token backend's address.
+Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `volume <0 to 1>` (the agent's volume), `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `frames <seconds>` (counts the audio frames of both sides and prints their format and peak), `playback` (sets the audio session the way an app that plays its own audio would), `trace <seconds>` (prints both levels for every half second), `tap on|report|off` (frame listeners that stay across commands and calls), `register <tool>`, `unregister <tool>`, `fallback on|off` (client tools during a call), `mem` (prints the app's memory). `FISH_AGENT_TOKEN_URL` overrides the token backend's address, and `FISH_EXAMPLE_MUTED_SPEECH=1` turns muted-speech detection on for the launch.
 
 ## What has been checked
 
@@ -69,6 +70,26 @@ The microphone was checked by playing a sentence from a computer's speakers next
 | Airplane mode for 12 seconds, connected again 50 seconds later, by when the agent had hung up for silence | Pass: the call ends as `agent_hangup`. |
 
 The first run on a phone shows two more system prompts before the microphone one: local network access (the token backend is on the local network), and on iPhones sold in mainland China, wireless data. Until both are allowed, the token request fails as if the phone were offline.
+
+### On an iPhone 12 (iOS 26.6.1), 2026-12-23: what 1.1.0 adds
+
+A build of this branch, against an agent with two client tools, one of which the app has no handler for. Speech came from a computer's speakers next to the phone. The loudspeaker was measured by recording it with the computer's microphone.
+
+| Check | Result |
+|---|---|
+| Audio levels | Pass. `outputLevel` moves while the agent speaks and is 0 while it is silent. `inputLevel` moves with speech at the phone, stays at 0 in a quiet room and while muted. Both are 0 after hanging up, and both work on the next call. |
+| The agent's volume | Pass. At volume 0 the loudspeaker is as quiet as the room without a call (-66 dBFS at the computer, against -34 dBFS at volume 1), and 0.5 is quieter than 1. `outputLevel` goes on moving at volume 0 and the agent still hears and answers the user. A volume set before a call holds from the opening line, is kept for the next call, and holds after a switch to the receiver and back. |
+| Audio frame listeners | Pass. About 100 frames a second on each side, the agent at 48 kHz stereo and the microphone at 48 kHz mono. No microphone frames while muted. A listener that is removed and set again gets frames again, and a listener set in one call gets the next call's frames. Over 10 minutes, one wait between two frames was longer than 30 ms (32 ms). |
+| A fallback tool, and unregistering a tool | Pass. A registered tool is called and the agent uses its result. A tool without a handler goes to the fallback with its name and parameters. With the fallback removed it fails as "not registered" and the call goes on. An unregistered tool goes to the fallback, and is called again once registered. A tool registered while the call was starting is used in that call. |
+| Speech into a muted microphone | Pass in a quiet room. Speech at the muted phone gives `MutedSpeech` once every 3 seconds, the agent gets no transcript of it, and speech after the unmute is heard and answered. `inputLevel` is 0 and no microphone frame arrives while muted. No event in 4 calls that were muted while the agent spoke and then stayed silent. The same with the app in the background. With the option off, no event. The system's microphone indicator stays on while muted. |
+| Speech into a muted microphone, with a loud fan next to the phone | The noise alone gives an event every 3 seconds (levels 0.02 to 0.05, just over the fixed -35 dB). |
+| Ten calls in a row in one app run | Pass (10 of 10 connect and play the opening line). |
+| A 10-minute call with the levels read and both frame listeners set | No crash, no error, and the audio session is put back afterwards. The app's memory grows during the call, from 18 MB to 31 MB, and falls back when it ends; 1.0.0 stops at about 20 MB. Not explained yet. |
+| The 1.0.0 checks again: a call started without the microphone and then unmuted, switching the audio output, the microphone on the second and third call, the app in the background, the audio session after hanging up | Pass |
+| Airplane mode for about 5 seconds, and for about 12 seconds | Pass. The call reads as reconnecting and comes back (after 1 and 11 seconds), and the agent hears and answers the user afterwards. |
+| The Release configuration, by hand on the screen | Pass: a call, a tool call, mute with the "You are muted" hint, unmute, the fallback tool, hanging up. |
+| Crash reports on the phone after all of the above | None for the app. |
+| With the screen locked | Not checked again. |
 
 ### On an iPhone 16 simulator (iOS 18.5)
 
