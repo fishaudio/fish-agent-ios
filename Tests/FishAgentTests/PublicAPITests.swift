@@ -27,6 +27,9 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
         return ["items": 2]
     }]
 
+    var phone = ConversationOptions(audioOutput: .speaker)
+    phone.mutedSpeechDetection = true
+    _ = Conversation(defaults: defaults, options: phone)
     let made = Conversation(defaults: defaults, options: ConversationOptions(audioOutput: .speaker))
     _ = (made.status, made.mode, made.micMuted, made.audioOutput, made.messages, made.endReason)
     _ = (made.isSpeaking, made.sessionId, made.transcript)
@@ -77,6 +80,9 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
             _ = (event.callId, event.toolName, event.source, event.output, event.outputTruncated)
         case let event as ConversationEvent.ToolCallFailed:
             _ = (event.callId, event.toolName, event.source, event.error, event.httpStatus)
+        case let event as ConversationEvent.MutedSpeech:
+            let level: Float = event.level
+            _ = level
         case let event as ConversationEvent.Error:
             let error: FishAgentError = event.error
             _ = (error.code, error.message, error.statusCode, error.stage, error.recovered, error.underlyingError)

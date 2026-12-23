@@ -25,6 +25,8 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
     private var inputTapped = false
     /// Read from LiveKit's threads when a track arrives.
     private let outputVolume = OutputVolume()
+    /// Set when the call listens for speech into a muted microphone.
+    private var silencer: CaptureSilencer?
 
     override init() {
         (facts, post) = AsyncStream.makeStream()
@@ -42,11 +44,27 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
         // A stream does not end because its continuation goes away. Ending it lets the pump task finish.
         post.finish()
         AudioManager.shared.remove(localAudioRenderer: inputMeter)
+        LiveKitRoomAdapter.remove(silencer)
     }
 
     func setAudioTaps(agent: AudioTap, microphone: AudioTap) {
         outputMeter.tap = agent
         inputMeter.tap = microphone
+    }
+
+    func setMutedSpeechHandler(_ handler: @escaping @MainActor @Sendable (Float) -> Void) {
+        silencer = CaptureSilencer { level in
+            Task { @MainActor in handler(level) }
+        }
+    }
+
+    func setMicrophoneSilenced(_ silenced: Bool) -> Bool {
+        // LiveKit has one such delegate for the whole process. Another one in its place is the app's.
+        guard let silencer, AudioManager.shared.capturePostProcessingDelegate === silencer else { return false }
+        silencer.silenced = silenced
+        // The renderer gets the audio after the silencer: silence, which is no frame for a listener.
+        inputMeter.muted = silenced
+        return true
     }
 
     var inputLevel: Float { inputMeter.meter.level }
@@ -94,7 +112,16 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
                 post.yield { $0.roomTextStreamDidClose(streamId: streamId, aborted: wasAborted) }
             }
         }
+        if let silencer, AudioManager.shared.capturePostProcessingDelegate == nil {
+            AudioManager.shared.capturePostProcessingDelegate = silencer
+        }
         try await room.connect(url: url, token: token)
+    }
+
+    /// Takes the silencer out of LiveKit, if it is the one in place.
+    private nonisolated static func remove(_ silencer: CaptureSilencer?) {
+        guard let silencer, AudioManager.shared.capturePostProcessingDelegate === silencer else { return }
+        AudioManager.shared.capturePostProcessingDelegate = nil
     }
 
     func disconnect() async {
@@ -105,6 +132,8 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
         inputMeter.stop()
         outputMeter.stop()
         await room.disconnect()
+        // After the room is gone: until then the microphone may still be sent, and a muted one must stay silent.
+        LiveKitRoomAdapter.remove(silencer)
     }
 
     func setLocalAttributes(_ attributes: [String: String]) async throws {
@@ -210,7 +239,7 @@ extension LiveKitRoomAdapter: RoomDelegate {
     }
 }
 
-/// One side of the call's audio, on LiveKit's audio threads: it feeds the
+/// One side of the call's audio, on the queue LiveKit calls renderers on: it feeds the
 /// level meter, and the app's frame listener when there is one.
 private final class LevelRenderer: NSObject, AudioRenderer, @unchecked Sendable {
     let meter = AudioLevelMeter()
@@ -246,9 +275,74 @@ private final class LevelRenderer: NSObject, AudioRenderer, @unchecked Sendable 
         lock.lock()
         defer { lock.unlock() }
         if isMuted || stopped { return }
-        meter.update(pcmBuffer)
-        currentTap?.deliver(pcmBuffer)
+        // The queue is busy 100 times a second and may not drain its
+        // autorelease pool for a long time: what reading a buffer leaves
+        // behind is let go here.
+        autoreleasepool {
+            meter.update(pcmBuffer)
+            currentTap?.deliver(pcmBuffer)
+        }
     }
+}
+
+/// Mute, applied to the microphone's audio itself, and an ear for whoever
+/// speaks into a muted microphone. LiveKit hands it every captured buffer
+/// after WebRTC's processing (so the agent's own voice is already cancelled
+/// out of it) and before it is encoded.
+///
+/// While silenced, each buffer is measured and then filled with silence. The
+/// call goes on sending audio, all of it silent, so nothing the user says
+/// leaves the phone, and the SDK still hears that they spoke.
+private final class CaptureSilencer: NSObject, AudioCustomProcessingDelegate, @unchecked Sendable {
+    /// WebRTC's samples are floats on the scale of 16-bit integers.
+    private static let fullScale = 32768.0
+
+    private let lock = NSLock()
+    private var isSilenced = false
+    private var detector = MutedSpeechDetector()
+    private var sampleRate = 0
+    /// Called on the audio thread.
+    private let onSpeech: @Sendable (Float) -> Void
+
+    init(onSpeech: @escaping @Sendable (Float) -> Void) {
+        self.onSpeech = onSpeech
+    }
+
+    /// Takes effect with the next buffer.
+    var silenced: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return isSilenced }
+        set { lock.lock(); isSilenced = newValue; lock.unlock() }
+    }
+
+    func audioProcessingInitialize(sampleRate sampleRateHz: Int, channels _: Int) {
+        lock.lock(); sampleRate = sampleRateHz; lock.unlock()
+    }
+
+    func audioProcessingProcess(audioBuffer: LKAudioBuffer) {
+        let frames = audioBuffer.frames
+        let channels = audioBuffer.channels
+        var report: Float?
+        lock.lock()
+        let durationMs = sampleRate > 0 ? Double(frames) * 1000 / Double(sampleRate) : 10
+        if isSilenced {
+            var sum = 0.0
+            for channel in 0 ..< channels {
+                let samples = UnsafeMutableBufferPointer(start: audioBuffer.rawBuffer(forChannel: channel), count: frames)
+                for sample in samples {
+                    let scaled = Double(sample) / CaptureSilencer.fullScale
+                    sum += scaled * scaled
+                }
+                samples.update(repeating: 0)
+            }
+            report = detector.heard(sumOfSquares: sum, samples: frames * channels, durationMs: durationMs)
+        } else {
+            detector.passed(durationMs: durationMs)
+        }
+        lock.unlock()
+        if let report { onSpeech(report) }
+    }
+
+    func audioProcessingRelease() {}
 }
 
 /// The volume for remote audio, shared between the main actor and LiveKit's threads.

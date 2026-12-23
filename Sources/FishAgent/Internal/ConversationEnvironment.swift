@@ -25,7 +25,7 @@ protocol ConversationEnvironment: AnyObject, Sendable {
 enum CallSlot {
     /// What holds the slot. One per conversation, alive for as long as the
     /// conversation or its call is.
-    final class Claim {}
+    final class Claim: Sendable {}
 
     private static var owner: Claim?
 

@@ -69,6 +69,17 @@ final class FakeRoomAdapter: RoomAdapter {
         commands.append("volume \(volume)")
     }
 
+    var mutedSpeechHandler: (@MainActor @Sendable (Float) -> Void)?
+    /// What `setMicrophoneSilenced` answers: whether this room can silence its microphone.
+    var canSilence = true
+    func setMutedSpeechHandler(_ handler: @escaping @MainActor @Sendable (Float) -> Void) { mutedSpeechHandler = handler }
+
+    func setMicrophoneSilenced(_ silenced: Bool) -> Bool {
+        guard mutedSpeechHandler != nil, canSilence else { return false }
+        commands.append("silenced \(silenced)")
+        return true
+    }
+
     var audioReadyAttributes: [String] {
         commands.filter { $0.hasPrefix("attributes ") }.map { String($0.dropFirst("attributes ".count).split(separator: " ")[0]) }
     }
@@ -457,6 +468,65 @@ final class LiveKitTransportTests: XCTestCase {
         try await withoutMic.session.setMicMuted(false)
         XCTAssertEqual(withoutMic.room.commands.last, "mic true")
         XCTAssertFalse(withoutMic.session.micMuted)
+    }
+
+    func testWithoutMutedSpeechDetectionMuteIsTheRoomsOwn() async throws {
+        let stack = StackHarness()
+        try await stack.start()
+        try await stack.session.setMicMuted(true)
+        try await stack.session.setMicMuted(false)
+        XCTAssertEqual(stack.room.commands.filter { $0.hasPrefix("mic ") || $0.hasPrefix("silenced ") }, ["mic true", "mic false", "mic true"])
+    }
+
+    func testWithMutedSpeechDetectionAPublishedMicrophoneIsMutedBySilence() async throws {
+        let stack = StackHarness()
+        var heard: [Float] = []
+        stack.transport.setMutedSpeechHandler { heard.append($0) }
+        try await stack.start()
+        try await stack.session.setMicMuted(true)
+        XCTAssertTrue(stack.session.micMuted)
+        try await stack.session.setMicMuted(false)
+        XCTAssertFalse(stack.session.micMuted)
+        XCTAssertEqual(
+            stack.room.commands.filter { $0.hasPrefix("mic ") || $0.hasPrefix("silenced ") },
+            ["mic true", "silenced true", "silenced false"],
+            "the microphone stays published and unmuted"
+        )
+        stack.room.mutedSpeechHandler?(0.2)
+        XCTAssertEqual(heard, [0.2])
+    }
+
+    func testACallStartedWithoutTheMicrophoneIsSilencedOnlyOnceItIsPublished() async throws {
+        let stack = StackHarness()
+        stack.transport.setMutedSpeechHandler { _ in }
+        var options = SessionOptions()
+        options.microphone = false
+        try await stack.start(options)
+        // Nothing is captured yet: a mute here is the room's, and so is the first unmute.
+        try await stack.session.setMicMuted(true)
+        try await stack.session.setMicMuted(false)
+        try await stack.session.setMicMuted(true)
+        try await stack.session.setMicMuted(false)
+        XCTAssertEqual(
+            stack.room.commands.filter { $0.hasPrefix("mic ") || $0.hasPrefix("silenced ") },
+            ["mic false", "mic true", "silenced true", "silenced false"]
+        )
+    }
+
+    func testARoomThatCannotSilenceTheMicrophoneMutesItsOwnWay() async throws {
+        let stack = StackHarness()
+        stack.transport.setMutedSpeechHandler { _ in }
+        stack.room.canSilence = false
+        try await stack.start()
+        try await stack.session.setMicMuted(true)
+        // Muted by the room: it is unmuted the same way, even if silencing works by then.
+        stack.room.canSilence = true
+        try await stack.session.setMicMuted(false)
+        try await stack.session.setMicMuted(true)
+        XCTAssertEqual(
+            stack.room.commands.filter { $0.hasPrefix("mic ") || $0.hasPrefix("silenced ") },
+            ["mic true", "mic false", "mic true", "silenced true"]
+        )
     }
 
     func testAStartThatIsHungUpOnWhileJoiningLeavesTheRoomAndNeverCapturesTheMicrophone() async {

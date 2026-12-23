@@ -26,7 +26,7 @@ public struct AudioFrame {
 
 /// Receives one side of a call's audio, frame by frame.
 ///
-/// It runs on an audio thread, about 100 times a second, and the call's audio
-/// waits for it to return. Copy the samples and return; do the work on a
-/// thread of your own.
+/// It runs on a background queue of the SDK's, about 100 times a second and
+/// one frame at a time. Frames queue up behind a slow listener: copy the
+/// samples and return; do the work on a thread of your own.
 public typealias AudioFrameListener = @Sendable (AudioFrame) -> Void

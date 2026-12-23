@@ -24,6 +24,17 @@ public struct ConversationOptions: Sendable {
     /// Where the agent's voice plays when a call starts. Change it during a call with `Conversation.setAudioOutput(_:)`.
     public var audioOutput: AudioOutputRoute
 
+    /// Whether the SDK listens for speech into a muted microphone and emits
+    /// `ConversationEvent.MutedSpeech`, so that an app can tell its user "you
+    /// are muted". Off by default.
+    ///
+    /// With it on, mute works in another way. The microphone goes on being
+    /// captured and sent, and the SDK replaces its audio with silence: nothing
+    /// the user says leaves the phone, and the agent receives silence instead
+    /// of a muted microphone. The system's microphone indicator stays on while
+    /// muted. With it off, mute is the transport's own.
+    public var mutedSpeechDetection = false
+
     public init(audioOutput: AudioOutputRoute = .auto) {
         self.audioOutput = audioOutput
     }

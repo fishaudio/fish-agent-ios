@@ -49,13 +49,16 @@ protocol Transport: AnyObject {
     func connect(sessionToken: SessionToken, delegate: TransportDelegate, microphone: Bool) async throws
     func disconnect() async throws
     func setMicEnabled(_ enabled: Bool) async throws
+    /// Makes mute keep the microphone captured and send silence, and reports
+    /// speech into it while muted with how loud it was, in [0, 1]. Set before `connect`.
+    func setMutedSpeechHandler(_ handler: @escaping @MainActor @Sendable (Float) -> Void)
     /// How loud the agent plays, from 0 to 1. Can be set before `connect`.
     func setOutputVolume(_ volume: Float)
     /// Sends one message on `client-event`, reliably. Throws when it cannot be sent.
     func sendClientEvent(_ message: JSONValue) async throws
-    /// How loud the microphone and the agent's speech are right now, each in [0, 1].
     /// Where the call hands each side's audio, for the app's frame listeners. Set before `connect`.
     func setAudioTaps(agent: AudioTap, microphone: AudioTap)
+    /// How loud the microphone and the agent's speech are right now, each in [0, 1].
     var inputLevel: Float { get }
     var outputLevel: Float { get }
 }

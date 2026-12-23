@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 /// One side of a call's audio on its way to the app's listener. The
-/// conversation owns it and changes the listener; audio threads deliver to it.
+/// conversation owns it and changes the listener; LiveKit's renderer queues deliver to it.
 /// It outlives calls, so a listener set once serves every later call.
 final class AudioTap: @unchecked Sendable {
     // Recursive: a listener may replace or remove itself from inside its callback.

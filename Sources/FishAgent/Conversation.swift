@@ -93,6 +93,7 @@ public final class Conversation: ObservableObject {
     private let agentTap = AudioTap()
     private let microphoneTap = AudioTap()
     private var fallbackTool: ClientToolHandler?
+    private let mutedSpeechDetection: Bool
     private var streams: [UUID: AsyncStream<ConversationEvent>.Continuation] = [:]
 
     private var liveSession: AgentSession? {
@@ -111,6 +112,7 @@ public final class Conversation: ObservableObject {
         self.defaults = defaults
         self.environment = environment
         audioOutput = options.audioOutput
+        mutedSpeechDetection = options.mutedSpeechDetection
         tools = defaults.clientTools
         fallbackTool = defaults.fallbackClientTool
     }
@@ -255,9 +257,12 @@ public final class Conversation: ObservableObject {
                 options: options,
                 dependencies: SessionDependencies(
                     // Created only once a session token is in hand: a failed session request costs no room.
-                    makeTransport: { [environment, agentTap, microphoneTap, weak self] in
+                    makeTransport: { [environment, agentTap, microphoneTap, mutedSpeechDetection, weak self] in
                         let transport = environment.makeTransport()
                         transport.setAudioTaps(agent: agentTap, microphone: microphoneTap)
+                        if mutedSpeechDetection {
+                            transport.setMutedSpeechHandler { [weak self] level in self?.heardMutedSpeech(level, from: pending) }
+                        }
                         // From the first sound: the agent can speak before the start returns.
                         if let volume = self?.outputVolume, volume != 1 { transport.setOutputVolume(volume) }
                         return transport
@@ -324,6 +329,14 @@ public final class Conversation: ObservableObject {
         default:
             break
         }
+        for stream in streams.values { stream.yield(event) }
+    }
+
+    private func heardMutedSpeech(_ level: Float, from pending: PendingStart) {
+        // Only for the call that is live, and only while it is muted: a report
+        // that was on its way when the user unmuted or hung up says nothing.
+        guard !pending.cancelled, sessionStart === pending, liveSession != nil, micMuted else { return }
+        let event = ConversationEvent.MutedSpeech(level: level)
         for stream in streams.values { stream.yield(event) }
     }
 
@@ -436,8 +449,8 @@ public final class Conversation: ObservableObject {
     /// stays for every later call.
     ///
     /// The frames are the agent's voice as it arrives. **The listener runs on
-    /// an audio thread** and the call's audio waits for it: copy the samples
-    /// and return. See `AudioFrameListener` and `AudioFrame`.
+    /// a background queue**, and frames queue up behind a slow one: copy the
+    /// samples and return. See `AudioFrameListener` and `AudioFrame`.
     ///
     /// Once this has returned, the listener it replaced is not called again.
     public func setAgentAudioFrameListener(_ listener: AudioFrameListener?) {

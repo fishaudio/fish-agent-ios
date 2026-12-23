@@ -57,6 +57,18 @@ protocol RoomAdapter: AnyObject, Sendable {
     /// Captures and publishes the microphone, or mutes it. Throws when it cannot.
     func setMicrophoneEnabled(_ enabled: Bool) async throws
 
+    /// Makes the room listen for speech into a silenced microphone. `handler`
+    /// gets how loud the speech was, in [0, 1]. Set before `connect`.
+    func setMutedSpeechHandler(_ handler: @escaping @MainActor @Sendable (Float) -> Void)
+    /// Fills the published microphone's audio with silence, or stops doing
+    /// so, from the next captured buffer on. The microphone stays published
+    /// and unmuted.
+    ///
+    /// Returns `false`, having done nothing, when the room cannot do that: no
+    /// handler was set, or the microphone's audio does not pass through the
+    /// room's processing. The microphone is then muted the room's own way.
+    func setMicrophoneSilenced(_ silenced: Bool) -> Bool
+
     /// Where the room hands each side's audio, for the app's frame listeners. Set before `connect`.
     func setAudioTaps(agent: AudioTap, microphone: AudioTap)
 

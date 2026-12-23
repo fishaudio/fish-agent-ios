@@ -532,6 +532,69 @@ final class ConversationTests: XCTestCase {
         try await conversation.endSession()
     }
 
+    func testWithoutMutedSpeechDetectionTheCallDoesNotListenForIt() async throws {
+        let (conversation, environment) = make()
+        try await conversation.startSession(auth)
+        XCTAssertNil(environment.transport.mutedSpeechHandler)
+        try await conversation.endSession()
+    }
+
+    func testSpeechIntoAMutedMicrophoneIsAnEventOnlyWhileTheCallIsLiveAndMuted() async throws {
+        var options = ConversationOptions()
+        options.mutedSpeechDetection = true
+        let (conversation, environment) = make(options: options)
+        let stream = conversation.events()
+        let seen = Task { @MainActor in
+            var levels: [Float] = []
+            for await event in stream {
+                if let event = event as? ConversationEvent.MutedSpeech { levels.append(event.level) }
+                if let event = event as? ConversationEvent.StatusChange, event.status == .ended { break }
+            }
+            return levels
+        }
+        try await conversation.startSession(auth)
+        let heard = try XCTUnwrap(environment.transport.mutedSpeechHandler)
+
+        heard(0.1)  // not muted: a report that was on its way when the user unmuted
+        try await conversation.setMicMuted(true)
+        heard(0.25)
+        try await conversation.setMicMuted(false)
+        heard(0.3)
+        try await conversation.setMicMuted(true)
+        heard(0.5)
+        try await conversation.endSession()
+        heard(0.7)  // the call is over
+
+        let levels = await seen.value
+        XCTAssertEqual(levels, [0.25, 0.5])
+    }
+
+    func testSpeechReportedByAnEarlierCallIsNotTheNextCallsEvent() async throws {
+        var options = ConversationOptions()
+        options.mutedSpeechDetection = true
+        let (conversation, environment) = make(options: options)
+        try await conversation.startSession(auth)
+        let earlier = try XCTUnwrap(environment.transport.mutedSpeechHandler)
+        try await conversation.endSession()
+
+        let stream = conversation.events()
+        let seen = Task { @MainActor in
+            var levels: [Float] = []
+            for await event in stream {
+                if let event = event as? ConversationEvent.MutedSpeech { levels.append(event.level) }
+                if let event = event as? ConversationEvent.StatusChange, event.status == .ended { break }
+            }
+            return levels
+        }
+        try await conversation.startSession(auth)
+        try await conversation.setMicMuted(true)
+        earlier(0.9)
+        try XCTUnwrap(environment.transport.mutedSpeechHandler)(0.4)
+        try await conversation.endSession()
+        let levels = await seen.value
+        XCTAssertEqual(levels, [0.4])
+    }
+
     func testAVolumeSetWhileTheCallIsStartingReachesThatCall() async throws {
         let (conversation, environment) = make()
         environment.nextTransport.holdConnect = true

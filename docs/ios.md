@@ -141,7 +141,7 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `unregisterClientTool(_:)` | Removes a tool, for the current call and every later one. |
 | `registerFallbackClientTool(_:)` | The tool for calls no other tool handles; `nil` removes it. See [A fallback tool](#a-fallback-tool). |
 
-The first six and `outputVolume` are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput`.
+The first six and `outputVolume` are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput` and `mutedSpeechDetection` (see [Speech into a muted microphone](#speech-into-a-muted-microphone)).
 
 The same rules as the other SDKs:
 
@@ -151,7 +151,7 @@ The same rules as the other SDKs:
 - `sendUserMessage`, `sendUserActivity` and `interrupt` do nothing when there is no call.
 - The start belongs to the conversation. Cancelling the task that called `startSession` (a SwiftUI `.task` whose view went away, for one) stops the wait, not the call. Call `endSession` to hang up. Releasing the `Conversation` also ends its call.
 
-**Events.** `events()` carries the same events as the Web SDK's [event reference](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/events.md), as subclasses of `ConversationEvent`:
+**Events.** `events()` carries the same events as the Web SDK's [event reference](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/events.md), as subclasses of `ConversationEvent`, and one of its own, `MutedSpeech` (see [Speech into a muted microphone](#speech-into-a-muted-microphone)):
 
 ```swift
 for await event in conversation.events() {
@@ -248,13 +248,45 @@ TimelineView(.animation) { _ in
 - `inputLevel` is 0 while the microphone is muted. Both are 0 when there is no call.
 - `outputLevel` is the agent's voice as it arrives, before the device's volume. Background sound the agent plays is not counted.
 
+## Speech into a muted microphone
+
+People forget that they are muted and go on talking. With `mutedSpeechDetection` on, the SDK tells you when that happens, so that your app can say "you are muted":
+
+```swift
+var options = ConversationOptions()
+options.mutedSpeechDetection = true
+let conversation = Conversation(options: options)
+
+for await event in conversation.events() {
+    if event is ConversationEvent.MutedSpeech { showMutedHint() }
+}
+```
+
+`MutedSpeech` is emitted when the muted microphone picks up sound above a fixed loudness (-35 dB of full scale) for 40 ms, and then at most once every 3 seconds, so a user who goes on talking gives you one event every 3 seconds: show the hint for a few seconds each time. `level` is how loud the sound was, on the scale of `inputLevel`. The option belongs to the conversation and holds for all of its calls.
+
+The option changes how a call is muted:
+
+| `mutedSpeechDetection` | How a call is muted | What the agent's side receives |
+|---|---|---|
+| `false` (default) | The microphone's track is muted. | A muted microphone. |
+| `true` | The microphone goes on being captured, and the SDK replaces its audio with silence before it is sent. | Silence. |
+
+In both, nothing the user says while muted leaves the phone, `micMuted` is what your app chose, `inputLevel` reads 0 while muted and the microphone's frame listener is not called. Unmuting brings the audio back with the next 10 ms of it.
+
+What to know before turning it on:
+
+- **The system's microphone indicator stays on while muted.** The SDK has to hear the microphone to do its work, so the phone goes on capturing it.
+- **Any sound that loud counts, not only speech.** The loudness is fixed. In a noisy place (a fan next to the phone, music, traffic) a muted call gives an event every 3 seconds for as long as the noise lasts.
+- The sound is measured after the phone's echo cancellation, so the agent's own voice from the loudspeaker is mostly taken out of it first.
+- A call started without the microphone captures nothing until its first unmute. Until then there is nothing to hear and no event.
+
 ## The call's audio as PCM
 
 To record a call, draw a waveform from the samples or analyse the audio, set a listener for the agent's audio, the microphone's, or both:
 
 ```swift
 conversation.setAgentAudioFrameListener { frame in
-    // On an audio thread: copy the samples and return.
+    // On a background queue, 100 times a second: copy the samples and return.
     recorder.offer(frame.data, sampleRate: frame.sampleRate, channelCount: frame.channelCount)
 }
 conversation.setMicrophoneAudioFrameListener(microphoneRecorder.listener)
@@ -262,7 +294,7 @@ conversation.setMicrophoneAudioFrameListener(microphoneRecorder.listener)
 
 An `AudioFrame` is a short piece of audio, 10 ms as a rule. `samples` holds 16-bit signed PCM with the channels interleaved, and `data` is a copy of it as bytes. `sampleRate` and `channelCount` say how to read it, and `sampleCount` is the number of samples per channel. Read the format from each frame: it is not the same for the two sides, and it can change between calls.
 
-**The listener runs on an audio thread**, about 100 times a second, and the call's audio waits for it to return. So it must be quick: no file or network access, no waiting for a lock, no work on the samples. Copy them, as above, and do the rest on a thread of your own. The frame and its `samples` are valid only until the listener returns, since the memory is used again for the audio that follows.
+**The listener runs on a background queue of the SDK's**, not on the main thread, about 100 times a second and one frame at a time. The call's audio does not wait for it, but the frames do: behind a slow listener they queue up, arrive late and take memory. So it must be quick: no file or network access, no waiting for a lock, no work on the samples. Copy them, as above, and do the rest on a thread of your own. The frame and its `samples` are valid only until the listener returns, since the memory is used again for the audio that follows.
 
 Each side has one listener, and `nil` removes it. A listener can be set at any time, also before the first call, and it stays for every later call. Once the setter has returned, the listener it replaced is not called again, and no listener is called after `endSession()` has returned, until the next call. Called from another thread while a listener is at work, the setter waits for it to return. While no listener is set, the SDK does not copy or convert the audio.
 
