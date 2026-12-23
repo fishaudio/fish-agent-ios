@@ -315,6 +315,26 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(id, "sess-1")
     }
 
+    func testAConversationReleasedBeforeItsStartRanGivesTheSlotBack() async throws {
+        @MainActor final class Holder { var conversation: Conversation? }
+        let holder = Holder()
+        holder.conversation = make().0
+        // The caller is cancelled, so it stops waiting at once, and lets go of
+        // the conversation before the start it asked for has run.
+        let caller = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try? await holder.conversation?.startSession(self.auth)
+            holder.conversation = nil
+        }
+        await caller.value
+        await settle()
+
+        let (next, _) = make()
+        let id = try await next.startSession(auth)
+        XCTAssertEqual(id, "sess-1", "the slot was not left claimed by a conversation that is gone")
+        try await next.endSession()
+    }
+
     func testAReleasedConversationKeepsTheSlotUntilItsCallHasEnded() async throws {
         let firstEnvironment = FakeEnvironment()
         var first: Conversation? = Conversation(defaults: SessionOptions(), options: ConversationOptions(), environment: firstEnvironment)

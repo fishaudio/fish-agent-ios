@@ -12,6 +12,7 @@
 - **Fixed:** a tool registered with `registerClientTool` while a call was still starting was not used in that call.
 - **Fixed:** a tool registered with `registerClientTool` under the name of a tool in the conversation's default options replaced it only in the call in progress. The default came back with the next call.
 - **Fixed:** a conversation released during a call could let another conversation start a second call while the first was still ending.
+- **Fixed:** a conversation released before a start it had asked for could run left the app unable to start a call until it was restarted.
 
 ## 1.0.0
 

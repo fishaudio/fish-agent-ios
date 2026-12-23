@@ -125,7 +125,9 @@ public final class Conversation: ObservableObject {
         let environment = environment
         let slot = slot
         Task { @MainActor in
-            guard let session, session.status != .ended else { return }
+            // Without a live call nothing else frees the slot: a start that
+            // has not run yet finds the conversation gone and frees it too.
+            guard let session, session.status != .ended else { return CallSlot.release(slot) }
             try? await session.end()
             environment.callDidEnd()
             CallSlot.release(slot)
@@ -192,10 +194,14 @@ public final class Conversation: ObservableObject {
         endReason = nil
         status = .connecting
         let finalOptions = options
-        pending.task = Task { @MainActor [weak self] in
+        pending.task = Task { @MainActor [weak self, slot] in
             // A start that was hung up on releases what it holds before the next one begins.
             _ = await previous?.task?.result
-            guard let self else { throw CancellationError() }
+            guard let self else {
+                // Released before this start ran: nobody is left to free the slot it claimed.
+                CallSlot.release(slot)
+                throw CancellationError()
+            }
             let outcome: Result<String, Error>
             do {
                 outcome = .success(try await self.runStart(pending, auth, finalOptions))

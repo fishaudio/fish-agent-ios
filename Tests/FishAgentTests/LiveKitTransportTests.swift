@@ -470,6 +470,20 @@ final class LiveKitTransportTests: XCTestCase {
         XCTAssertFalse(withoutMic.session.micMuted)
     }
 
+    func testARoomThatDisconnectsByItselfIsLeftAllTheSame() async throws {
+        // The network, or the server: nobody asks the transport to disconnect.
+        // The room is left anyway, since that is where it lets go of what it
+        // holds for the whole process (the microphone's audio).
+        let stack = StackHarness()
+        try await stack.start()
+        XCTAssertFalse(stack.room.commands.contains("disconnect"))
+        stack.room.listener?.roomDidDisconnect(reason: "networkLost")
+        await settle()
+        XCTAssertEqual(stack.session.status, .ended)
+        XCTAssertEqual(stack.session.endReason, .connectionLost)
+        XCTAssertTrue(stack.room.commands.contains("disconnect"))
+    }
+
     func testWithoutMutedSpeechDetectionMuteIsTheRoomsOwn() async throws {
         let stack = StackHarness()
         try await stack.start()

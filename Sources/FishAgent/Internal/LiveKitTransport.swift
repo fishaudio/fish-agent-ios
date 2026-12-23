@@ -248,6 +248,10 @@ final class LiveKitTransport: Transport, RoomListener {
     func roomDidDisconnect(reason: String) {
         resumeConnected(throwing: FishAgentError(.connectionFailed, "The room disconnected while joining (\(reason))"))
         report(.disconnected, reason: reason)
+        // The session ends here without asking the transport to disconnect.
+        // The room is left all the same: that is where it lets go of what it
+        // holds for the whole process, the microphone's audio among it.
+        Task { @MainActor [room] in await room.disconnect() }
     }
 
     func roomParticipantDidConnect(attributes: [String: String]) {

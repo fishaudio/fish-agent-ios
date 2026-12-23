@@ -112,8 +112,14 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
                 post.yield { $0.roomTextStreamDidClose(streamId: streamId, aborted: wasAborted) }
             }
         }
-        if let silencer, AudioManager.shared.capturePostProcessingDelegate == nil {
-            AudioManager.shared.capturePostProcessingDelegate = silencer
+        if let silencer {
+            let current = AudioManager.shared.capturePostProcessingDelegate
+            // One call at a time: a silencer still in place is an earlier call's, which is over.
+            if current == nil || current is CaptureSilencer {
+                AudioManager.shared.capturePostProcessingDelegate = silencer
+            } else {
+                sdkLog.error("muted-speech detection is off for this call: the app has its own LiveKit capture delegate")
+            }
         }
         try await room.connect(url: url, token: token)
     }
@@ -125,15 +131,39 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
     }
 
     func disconnect() async {
+        stopMeters()
+        await room.disconnect()
+        // After the room is gone: until then the microphone may still be sent, and a muted one must stay silent.
+        LiveKitRoomAdapter.remove(silencer)
+    }
+
+    /// Takes this call's renderers out of LiveKit, which holds the microphone's for the whole process.
+    private func stopMeters() {
         if inputTapped {
             inputTapped = false
             AudioManager.shared.remove(localAudioRenderer: inputMeter)
         }
         inputMeter.stop()
         outputMeter.stop()
-        await room.disconnect()
-        // After the room is gone: until then the microphone may still be sent, and a muted one must stay silent.
+    }
+
+    /// The room is gone without `disconnect()` having been asked for: the
+    /// network, or the server. What the call holds in LiveKit goes with it.
+    fileprivate func roomDidGo() {
+        stopMeters()
         LiveKitRoomAdapter.remove(silencer)
+    }
+
+    /// Sets the volume on every remote audio track there is right now.
+    fileprivate func applyOutputVolume() {
+        let volume = Double(outputVolume.value)
+        for participant in room.remoteParticipants.values {
+            for publication in participant.audioTracks {
+                // WebRTC's gain on the track. Setting it waits for WebRTC's signaling thread.
+                guard let track = publication.track as? RemoteAudioTrack, track.volume != volume else { continue }
+                track.volume = volume
+            }
+        }
     }
 
     func setLocalAttributes(_ attributes: [String: String]) async throws {
@@ -160,12 +190,7 @@ final class LiveKitRoomAdapter: NSObject, RoomAdapter {
 
     func setOutputVolume(_ volume: Float) {
         outputVolume.value = volume
-        for participant in room.remoteParticipants.values {
-            for publication in participant.audioTracks {
-                // WebRTC's gain on the track. Setting it waits for WebRTC's signaling thread.
-                (publication.track as? RemoteAudioTrack)?.volume = Double(volume)
-            }
-        }
+        applyOutputVolume()
     }
 
     /// LiveKit's reason for a disconnect, as the names the session acts on where one applies.
@@ -197,6 +222,7 @@ extension LiveKitRoomAdapter: RoomDelegate {
     nonisolated func room(_: Room, didDisconnectWithError error: LiveKitError?) {
         let reason = LiveKitRoomAdapter.reason(for: error)
         post.yield { $0.roomDidDisconnect(reason: reason) }
+        Task { @MainActor [weak self] in self?.roomDidGo() }
     }
 
     nonisolated func room(_: Room, participantDidConnect participant: RemoteParticipant) {
@@ -225,6 +251,9 @@ extension LiveKitRoomAdapter: RoomDelegate {
         if isMicrophone, let track = publication.track as? RemoteAudioTrack {
             track.add(audioRenderer: outputMeter)
         }
+        // Once more on the main actor, where the volume is set: a volume set
+        // at this very moment may have missed the track here and there.
+        Task { @MainActor [weak self] in self?.applyOutputVolume() }
         post.yield { $0.roomDidSubscribeAudioTrack(isMicrophoneSource: isMicrophone) }
     }
 
