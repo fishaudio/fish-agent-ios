@@ -87,7 +87,15 @@ final class AgentSession: TransportDelegate {
 
     /// Gets a session token if needed, connects and hands back a live session.
     /// Throws `FishAgentError` when the session request or the connection fails.
-    static func start(_ auth: SessionAuth, options: SessionOptions, dependencies: SessionDependencies) async throws -> AgentSession {
+    ///
+    /// `registry` is the call's tools when the caller keeps changing them
+    /// while the call starts; without one they are the options' tools.
+    static func start(
+        _ auth: SessionAuth,
+        options: SessionOptions,
+        dependencies: SessionDependencies,
+        registry: ClientToolRegistry? = nil
+    ) async throws -> AgentSession {
         let sessionToken = try await dependencies.tokens.resolve(auth, options: options)
         // A start that was hung up on during the session request joins no room.
         try Task.checkCancellation()
@@ -100,7 +108,7 @@ final class AgentSession: TransportDelegate {
         )
         if !options.microphone { session.micMuted = true }
         session.tools = ClientToolDispatcher(
-            tools: options.clientTools,
+            registry: registry ?? ClientToolRegistry(tools: options.clientTools, fallback: options.fallbackClientTool),
             fallbackTimeoutMs: Int((options.clientToolTimeout * 1000).rounded()),
             scheduler: dependencies.scheduler,
             send: { [transport] message in try await transport.sendClientEvent(message) },
@@ -151,7 +159,22 @@ final class AgentSession: TransportDelegate {
         tools.register(name, handler: handler)
     }
 
+    func unregisterClientTool(_ name: String) {
+        tools.unregister(name)
+    }
+
+    func registerFallbackClientTool(_ handler: ClientToolHandler?) {
+        tools.setFallback(handler)
+    }
+
     // MARK: - Audio
+
+    var inputLevel: Float { status == .ended ? 0 : transport.inputLevel }
+    var outputLevel: Float { status == .ended ? 0 : transport.outputLevel }
+    func setOutputVolume(_ volume: Float) {
+        guard status != .ended else { return }
+        transport.setOutputVolume(volume)
+    }
 
     /// After a start without the microphone, the first unmute captures and publishes it.
     func setMicMuted(_ muted: Bool) async throws {

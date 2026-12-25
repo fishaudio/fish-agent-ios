@@ -276,6 +276,18 @@ public extension ConversationEvent {
         }
     }
 
+    /// The user spoke while the microphone was muted. Emitted only with
+    /// `ConversationOptions.mutedSpeechDetection` on, and at most once every
+    /// 3 seconds. `level` is how loud the speech was, on the scale of
+    /// `Conversation.inputLevel`.
+    final class MutedSpeech: ConversationEvent, @unchecked Sendable {
+        public let level: Float
+
+        init(level: Float) {
+            self.level = level
+        }
+    }
+
     /// Something failed. It does not by itself mean the call ended; `Disconnect` says that.
     final class Error: ConversationEvent, @unchecked Sendable {
         public let error: FishAgentError

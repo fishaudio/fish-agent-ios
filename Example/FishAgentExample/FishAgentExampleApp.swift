@@ -19,25 +19,53 @@ struct FishAgentExampleApp: App {
 /// session token (see the README) and hands the response to the SDK as it is.
 private let launched = Date()
 
+/// One line per state change and event, for reading from the app's console.
+private func log(_ line: String) {
+    print("FishExample \(String(format: "%7.2f", Date().timeIntervalSince(launched))) \(line)")
+}
+
+/// A tool the agent can call in the app. Configure a client tool with the
+/// same name on the agent for it to be used.
+private let deviceInfoTool: ClientToolHandler = { _, _ in
+    await [
+        "model": .string(UIDevice.current.model),
+        "system": .string(UIDevice.current.systemName),
+        "systemVersion": .string(UIDevice.current.systemVersion),
+    ]
+}
+
+/// Answers every client tool of the agent that the app has no handler for.
+/// Without one, such a call fails as "not registered".
+private let fallbackTool: ClientToolHandler = { params, context in
+    log("tool.fallback tool=\(context.toolName) params=\(params)")
+    return ["handledBy": "fallback", "tool": .string(context.toolName)]
+}
+
+/// Whether the SDK listens for speech into a muted microphone. It is an option
+/// of the `Conversation`, so the switch on the screen applies from the next
+/// launch. `FISH_EXAMPLE_MUTED_SPEECH=1` in the environment turns it on too.
+private let mutedSpeechDetectionKey = "mutedSpeechDetection"
+private let mutedSpeechDetection = UserDefaults.standard.bool(forKey: mutedSpeechDetectionKey)
+    || ProcessInfo.processInfo.environment["FISH_EXAMPLE_MUTED_SPEECH"] == "1"
+
+@MainActor
+private func makeConversation() -> Conversation {
+    var defaults = SessionOptions(clientTools: ["get_device_info": deviceInfoTool])
+    defaults.fallbackClientTool = fallbackTool
+    var options = ConversationOptions()
+    options.mutedSpeechDetection = mutedSpeechDetection
+    return Conversation(defaults: defaults, options: options)
+}
+
 struct CallScreen: View {
     // One Conversation for the screen. It can make any number of calls.
-    @StateObject private var conversation = Conversation(
-        defaults: SessionOptions(
-            // Tools the agent can call in the app. Configure a client tool with
-            // the same name on the agent for it to be used.
-            clientTools: [
-                "get_device_info": { _, _ in
-                    await [
-                        "model": .string(UIDevice.current.model),
-                        "system": .string(UIDevice.current.systemName),
-                        "systemVersion": .string(UIDevice.current.systemVersion),
-                    ]
-                },
-            ]
-        )
-    )
+    @StateObject private var conversation = makeConversation()
     @State private var draft = ""
     @State private var errorText: String?
+    @AppStorage(mutedSpeechDetectionKey) private var mutedSpeechDetectionNextLaunch = false
+    /// Raised by each `MutedSpeech` event; the hint shows for a few seconds after the last one.
+    @State private var mutedSpeechHints = 0
+    @State private var showsMutedHint = false
 
     private var isCalling: Bool {
         [.connecting, .connected, .reconnecting].contains(conversation.status)
@@ -67,6 +95,33 @@ struct CallScreen: View {
                 }
             }
             .buttonStyle(.bordered)
+            HStack {
+                Text("Agent volume").font(.footnote)
+                Slider(
+                    value: Binding(get: { Double(conversation.outputVolume) }, set: { conversation.setOutputVolume(Float($0)) }),
+                    in: 0...1
+                )
+            }
+
+            Toggle(
+                "Muted-speech detection (now \(mutedSpeechDetection ? "on" : "off"), applies at next launch)",
+                isOn: $mutedSpeechDetectionNextLaunch
+            )
+            .font(.footnote)
+            if showsMutedHint {
+                Text("You are muted").font(.footnote).foregroundColor(.orange)
+            }
+
+            if isLive {
+                // The levels change with every audio buffer and are not published:
+                // a timeline reads them each time the screen is drawn.
+                TimelineView(.animation) { _ in
+                    VStack(alignment: .leading, spacing: 4) {
+                        LevelBar(label: "You", level: conversation.inputLevel)
+                        LevelBar(label: "Agent", level: conversation.outputLevel)
+                    }
+                }
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -93,6 +148,12 @@ struct CallScreen: View {
         .padding()
         .task { await watchEvents() }
         .task { await runAutomationScript() }
+        .task(id: mutedSpeechHints) {
+            guard mutedSpeechHints > 0 else { return }
+            showsMutedHint = true
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled { showsMutedHint = false }
+        }
         .onChange(of: stateLine) { line in log("state \(line)") }
     }
 
@@ -222,6 +283,10 @@ struct CallScreen: View {
             case let event as ConversationEvent.ToolCallStarted: log("tool.started tool=\(event.toolName) source=\(event.source)")
             case let event as ConversationEvent.ToolCallCompleted: log("tool.completed tool=\(event.toolName) output=\(event.output)")
             case let event as ConversationEvent.ToolCallFailed: log("tool.failed tool=\(event.toolName) error=\(event.error)")
+            // Only with `mutedSpeechDetection` on: the user is talking into a muted microphone.
+            case let event as ConversationEvent.MutedSpeech:
+                log("muted-speech level=\(String(format: "%.3f", event.level))")
+                mutedSpeechHints += 1
             default: break
             }
         }
@@ -244,11 +309,6 @@ struct CallScreen: View {
             + "route=\(conversation.audioOutput.rawValue) endReason=\(conversation.endReason?.rawValue ?? "nil")"
     }
 
-    /// One line per state change and event, for reading from the app's console.
-    private func log(_ line: String) {
-        print("FishExample \(String(format: "%7.2f", Date().timeIntervalSince(launched))) \(line)")
-    }
-
     /// Runs a script of commands given in the `FISH_EXAMPLE_SCRIPT` environment
     /// variable, so a call can be checked without touching the screen (see the
     /// README). Debug builds only.
@@ -258,7 +318,7 @@ struct CallScreen: View {
         #if DEBUG
         setvbuf(stdout, nil, _IOLBF, 0)
         guard let script = ProcessInfo.processInfo.environment["FISH_EXAMPLE_SCRIPT"] else { return }
-        log("state \(stateLine)")
+        log("state \(stateLine) mutedSpeechDetection=\(mutedSpeechDetection)")
         for step in script.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) where !step.isEmpty {
             let parts = step.split(separator: " ", maxSplits: 1).map(String.init)
             let argument = parts.count > 1 ? parts[1] : ""
@@ -280,9 +340,26 @@ struct CallScreen: View {
             case "msg": conversation.sendUserMessage(argument)
             case "interrupt": conversation.interrupt()
             case "route": conversation.setAudioOutput(AudioOutputRoute(rawValue: argument))
+            case "volume":
+                conversation.setOutputVolume(Float(argument) ?? 1)
+                log("volume \(conversation.outputVolume)")
+            case "register":
+                // `get_device_info` gets its handler back; any other name gets one that says who answered.
+                let name = argument
+                conversation.registerClientTool(name, handler: name == "get_device_info" ? deviceInfoTool : { _, _ in
+                    log("tool.registered tool=\(name)")
+                    return ["handledBy": .string(name)]
+                })
+            case "unregister": conversation.unregisterClientTool(argument)
+            case "fallback": conversation.registerFallbackClientTool(argument == "off" ? nil : fallbackTool)
             case "restart": await restartCall()
             case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(argument) ?? 1) * 1_000_000_000))
             case "audio": logAudioSession()
+            case "levels": await logLevels(seconds: Double(argument) ?? 1)
+            case "tap": tap(argument)
+            case "mem": logMemory()
+            case "trace": await traceLevels(seconds: Double(argument) ?? 1)
+            case "frames": await logFrames(seconds: Double(argument) ?? 1)
             // Stands in for an app that plays its own audio: what a call has to give back afterwards.
             case "playback": try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             default: log("unknown command \(step)")
@@ -293,12 +370,135 @@ struct CallScreen: View {
     }
 
     #if DEBUG
+    /// Counts the audio frames a listener is given.
+    private final class Side: @unchecked Sendable {
+        private let lock = NSLock()
+        private var frames = 0, samples = 0, sampleRate = 0, channelCount = 0, peak = 0
+        /// The time between one frame and the next: a frame is 10 ms, so a long wait is a break in the audio.
+        private var last: UInt64?, longestWaitMs = 0.0, lateFrames = 0
+        func add(_ frame: AudioFrame) {
+            var loudest = 0
+            for sample in frame.samples { loudest = max(loudest, abs(Int(sample))) }
+            let now = DispatchTime.now().uptimeNanoseconds
+            lock.lock()
+            if let last {
+                let waitMs = Double(now - last) / 1_000_000
+                longestWaitMs = max(longestWaitMs, waitMs)
+                if waitMs > 30 { lateFrames += 1 }
+            }
+            last = now
+            frames += 1
+            samples += frame.sampleCount
+            sampleRate = frame.sampleRate
+            channelCount = frame.channelCount
+            peak = max(peak, loudest)
+            lock.unlock()
+        }
+        var summary: String {
+            lock.lock(); defer { lock.unlock() }
+            return "frames=\(frames) samples=\(samples) rate=\(sampleRate) channels=\(channelCount) peak=\(peak) "
+                + "longestWait=\(String(format: "%.0f", longestWaitMs))ms waitsOver30ms=\(lateFrames)"
+        }
+    }
+
+    /// Frame listeners that stay across commands and calls: `tap on`, `tap report`, `tap off`.
+    private static var kept: (agent: Side, microphone: Side)?
+
+    private func tap(_ argument: String) {
+        switch argument {
+        case "on":
+            let sides = (agent: Side(), microphone: Side())
+            CallScreen.kept = sides
+            conversation.setAgentAudioFrameListener { sides.agent.add($0) }
+            conversation.setMicrophoneAudioFrameListener { sides.microphone.add($0) }
+        case "off":
+            CallScreen.kept = nil
+            conversation.setAgentAudioFrameListener(nil)
+            conversation.setMicrophoneAudioFrameListener(nil)
+        default:
+            guard let sides = CallScreen.kept else { return log("tap is off") }
+            log("tap agent \(sides.agent.summary)")
+            log("tap microphone \(sides.microphone.summary)")
+        }
+    }
+
+    /// Counts the audio frames of both sides for a while and prints what arrived.
+    private func logFrames(seconds: Double) async {
+        let agent = Side(), microphone = Side()
+        conversation.setAgentAudioFrameListener { agent.add($0) }
+        conversation.setMicrophoneAudioFrameListener { microphone.add($0) }
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        conversation.setAgentAudioFrameListener(nil)
+        conversation.setMicrophoneAudioFrameListener(nil)
+        log("frames agent \(agent.summary)")
+        log("frames microphone \(microphone.summary) over=\(seconds)s")
+    }
+
+    /// Reads both levels 50 times a second and prints the loudest of each.
+    private func logLevels(seconds: Double) async {
+        var input: Float = 0, output: Float = 0
+        let samples = max(1, Int(seconds * 50))
+        for _ in 0 ..< samples {
+            input = max(input, conversation.inputLevel)
+            output = max(output, conversation.outputLevel)
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        log("levels input=\(String(format: "%.3f", input)) output=\(String(format: "%.3f", output)) over=\(seconds)s")
+    }
+
+    /// Prints the loudest level of each side for every half second, to see when sound came.
+    private func traceLevels(seconds: Double) async {
+        var inputs: [String] = [], outputs: [String] = []
+        for _ in 0 ..< max(1, Int(seconds * 2)) {
+            var input: Float = 0, output: Float = 0
+            for _ in 0 ..< 25 {
+                input = max(input, conversation.inputLevel)
+                output = max(output, conversation.outputLevel)
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            inputs.append(String(format: "%.2f", input))
+            outputs.append(String(format: "%.2f", output))
+        }
+        log("trace input  \(inputs.joined(separator: " "))")
+        log("trace output \(outputs.joined(separator: " "))")
+    }
+
+    /// Prints the memory the app holds, as Xcode's memory gauge counts it.
+    private func logMemory() {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        log("mem footprint=\(result == KERN_SUCCESS ? String(format: "%.1f", Double(info.phys_footprint) / 1_048_576) : "?")MB")
+    }
+
     private func logAudioSession() {
         let session = AVAudioSession.sharedInstance()
         log("audio category=\(session.category.rawValue) mode=\(session.mode.rawValue) options=\(session.categoryOptions.rawValue) "
             + "outputs=\(session.currentRoute.outputs.map(\.portType.rawValue))")
     }
     #endif
+}
+
+/// A level meter. Speech stays far below full scale, so the level is magnified.
+private struct LevelBar: View {
+    let label: String
+    let level: Float
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(label).font(.caption).frame(width: 44, alignment: .leading)
+            GeometryReader { space in
+                Capsule().fill(Color.secondary.opacity(0.2))
+                Capsule().fill(Color.accentColor)
+                    .frame(width: space.size.width * CGFloat(min(1, level * 4)))
+            }
+            .frame(height: 6)
+        }
+    }
 }
 
 #if DEBUG

@@ -27,9 +27,14 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
         return ["items": 2]
     }]
 
+    var phone = ConversationOptions(audioOutput: .speaker)
+    phone.mutedSpeechDetection = true
+    _ = Conversation(defaults: defaults, options: phone)
     let made = Conversation(defaults: defaults, options: ConversationOptions(audioOutput: .speaker))
     _ = (made.status, made.mode, made.micMuted, made.audioOutput, made.messages, made.endReason)
     _ = (made.isSpeaking, made.sessionId, made.transcript)
+    let levels: (Float, Float) = (made.inputLevel, made.outputLevel)
+    _ = levels
 
     let id: String = try await conversation.startSession(.sessionToken(token)) { $0.microphone = true }
     _ = id
@@ -40,7 +45,19 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
     conversation.sendUserActivity()
     conversation.interrupt()
     conversation.setAudioOutput(.earpiece)
+    conversation.setOutputVolume(0.5)
+    let _: Float = conversation.outputVolume
     conversation.registerClientTool("ping") { _, _ in nil }
+    conversation.setAgentAudioFrameListener { frame in
+        _ = (frame.samples.count, frame.sampleRate, frame.channelCount, frame.sampleCount, frame.data)
+    }
+    let listener: AudioFrameListener = { _ in }
+    conversation.setMicrophoneAudioFrameListener(listener)
+    conversation.setMicrophoneAudioFrameListener(nil)
+    conversation.unregisterClientTool("ping")
+    conversation.registerFallbackClientTool { _, context in .string(context.toolName) }
+    conversation.registerFallbackClientTool(nil)
+    try await conversation.startSession(.agentId("agent")) { $0.fallbackClientTool = nil }
     try await conversation.endSession()
 
     for message in conversation.messages { _ = (message.id, message.role, message.text, message.isFinal) }
@@ -63,6 +80,9 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
             _ = (event.callId, event.toolName, event.source, event.output, event.outputTruncated)
         case let event as ConversationEvent.ToolCallFailed:
             _ = (event.callId, event.toolName, event.source, event.error, event.httpStatus)
+        case let event as ConversationEvent.MutedSpeech:
+            let level: Float = event.level
+            _ = level
         case let event as ConversationEvent.Error:
             let error: FishAgentError = event.error
             _ = (error.code, error.message, error.statusCode, error.stage, error.recovered, error.underlyingError)

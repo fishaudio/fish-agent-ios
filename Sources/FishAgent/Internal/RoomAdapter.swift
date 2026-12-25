@@ -56,4 +56,27 @@ protocol RoomAdapter: AnyObject, Sendable {
     func publishData(_ payload: Data, topic: String) async throws
     /// Captures and publishes the microphone, or mutes it. Throws when it cannot.
     func setMicrophoneEnabled(_ enabled: Bool) async throws
+
+    /// Makes the room listen for speech into a silenced microphone. `handler`
+    /// gets how loud the speech was, in [0, 1]. Set before `connect`.
+    func setMutedSpeechHandler(_ handler: @escaping @MainActor @Sendable (Float) -> Void)
+    /// Fills the published microphone's audio with silence, or stops doing
+    /// so, from the next captured buffer on. The microphone stays published
+    /// and unmuted.
+    ///
+    /// Returns `false`, having done nothing, when the room cannot do that: no
+    /// handler was set, or the microphone's audio does not pass through the
+    /// room's processing. The microphone is then muted the room's own way.
+    func setMicrophoneSilenced(_ silenced: Bool) -> Bool
+
+    /// Where the room hands each side's audio, for the app's frame listeners. Set before `connect`.
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap)
+
+    /// How loud the microphone is right now, in [0, 1]. 0 while nothing is captured.
+    var inputLevel: Float { get }
+    /// How loud the agent's speech is right now, in [0, 1]. 0 while it is silent.
+    var outputLevel: Float { get }
+    /// How loud remote audio plays, from 0 to 1. It holds for tracks that are
+    /// subscribed later too, a reconnect's among them.
+    func setOutputVolume(_ volume: Float)
 }

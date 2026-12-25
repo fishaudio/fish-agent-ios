@@ -24,10 +24,10 @@ In Xcode, File › Add Package Dependencies, with `https://github.com/fishaudio/
 
 - **Docs:** [`docs/ios.md`](docs/ios.md)
 - **Example app:** [`Example`](Example)
-- **Requirements:** iOS 15, Xcode 16.3
+- **Requirements:** iOS 15, macOS 12, tvOS 17 or visionOS 26; Xcode 16.3 (visionOS needs Xcode 26)
 - **Android:** [fish-agent-android](https://github.com/fishaudio/fish-agent-android)
 
-It has been checked on an iPhone 12 and a simulator. [`Example/README.md`](Example/README.md) lists what was checked.
+It has been checked on an iPhone 12 and a simulator. On macOS, tvOS and visionOS it is built and its tests run on the Mac, but no call has been checked on those devices. [`Example/README.md`](Example/README.md) lists what was checked.
 
 ## Working on it
 

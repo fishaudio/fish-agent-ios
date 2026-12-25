@@ -85,6 +85,15 @@ final class FakeTransport: Transport {
     var connectedWithMicrophone: Bool?
     var sent: [JSONValue] = []
     var micEnabled = true
+    var inputLevel: Float = 0
+    var outputLevel: Float = 0
+    var agentTap: AudioTap?
+    var microphoneTap: AudioTap?
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap) {
+        agentTap = agent
+        microphoneTap = microphone
+    }
+
     var connectError: Error?
     var micError: Error?
     var disconnectError: Error?
@@ -139,6 +148,14 @@ final class FakeTransport: Transport {
         if let micError { throw micError }
         micEnabled = enabled
     }
+
+    /// Set when the call listens for speech into a muted microphone. Call it as the room would.
+    var mutedSpeechHandler: (@MainActor @Sendable (Float) -> Void)?
+    func setMutedSpeechHandler(_ handler: @escaping @MainActor @Sendable (Float) -> Void) { mutedSpeechHandler = handler }
+
+    /// Every volume the transport was given, in order.
+    var outputVolumes: [Float] = []
+    func setOutputVolume(_ volume: Float) { outputVolumes.append(volume) }
 
     func sendClientEvent(_ message: JSONValue) async throws {
         if holdSends {
@@ -279,6 +296,7 @@ func fixtureForm(_ event: ConversationEvent) -> (name: String, payload: JSONValu
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),
             "output": .string(event.output), "outputTruncated": .bool(event.outputTruncated),
         ])
+    case let event as ConversationEvent.MutedSpeech: return ("mutedSpeech", ["level": .number(Double(event.level))])
     case let event as ConversationEvent.ToolCallFailed:
         var payload: [String: JSONValue] = [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),

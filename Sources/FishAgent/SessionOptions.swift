@@ -180,6 +180,11 @@ public struct SessionOptions: Sendable {
     /// Whether tool call events are sent to this app. `nil` follows the default (on).
     public var toolEvents: Bool?
     public var clientTools: [String: ClientToolHandler]
+    /// Answers every call to a tool that has no handler in `clientTools`, for
+    /// tools that are only known at run time. The tool's name is in
+    /// `ClientToolContext.toolName`. It follows the rules of any tool. `nil`:
+    /// such a call fails as "not registered".
+    public var fallbackClientTool: ClientToolHandler?
     /// How long a client tool gets when the agent does not say, in seconds. The agent's own timeout wins.
     public var clientToolTimeout: TimeInterval
     /// Capture the microphone when the call starts. `false` joins without it

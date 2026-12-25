@@ -23,20 +23,23 @@ protocol ConversationEnvironment: AnyObject, Sendable {
 /// would reset each other's audio.
 @MainActor
 enum CallSlot {
-    private static var owner: ObjectIdentifier?
+    /// What holds the slot. One per conversation, alive for as long as the
+    /// conversation or its call is.
+    final class Claim: Sendable {}
+
+    private static var owner: Claim?
 
     /// True when `candidate` holds the slot afterwards (it was free, or already theirs).
-    static func claim(_ candidate: AnyObject) -> Bool {
-        let id = ObjectIdentifier(candidate)
-        if owner == nil || owner == id {
-            owner = id
+    static func claim(_ candidate: Claim) -> Bool {
+        if owner == nil || owner === candidate {
+            owner = candidate
             return true
         }
         return false
     }
 
-    static func release(_ candidate: ObjectIdentifier) {
-        if owner == candidate { owner = nil }
+    static func release(_ candidate: Claim) {
+        if owner === candidate { owner = nil }
     }
 
     /// For tests: the slot is process-wide and would otherwise leak from one test into the next.

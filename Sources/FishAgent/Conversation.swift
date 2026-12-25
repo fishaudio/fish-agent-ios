@@ -27,6 +27,8 @@ public final class Conversation: ObservableObject {
     @Published public private(set) var micMuted = false
     /// The route that was asked for. It is not the device audio is playing on right now.
     @Published public private(set) var audioOutput: AudioOutputRoute
+    /// How loud the agent plays, from 0 (silent) to 1 (as its audio arrives). Change it with `setOutputVolume(_:)`.
+    @Published public private(set) var outputVolume: Float = 1
     /// The chat log of the current call, streaming entries included (see
     /// `ChatMessage.isFinal`). It stays after the call ends and is emptied when
     /// the next call starts. For finished messages only, take
@@ -36,6 +38,26 @@ public final class Conversation: ObservableObject {
     @Published public private(set) var endReason: EndReason?
 
     public var isSpeaking: Bool { mode == .speaking }
+
+    /// How loud the microphone is right now, from 0 to 1, to show the user that
+    /// they are heard. It is the RMS of the newest audio: silence reads 0 and a
+    /// full-scale sine wave 0.71. Speech stays far below full scale, so a meter
+    /// usually magnifies the value.
+    ///
+    /// It is not published, because it changes with every audio buffer, about
+    /// 100 times a second. Read it each time you draw, from a `TimelineView` or
+    /// a display link.
+    ///
+    /// It is 0 while the microphone is muted and when there is no call.
+    public var inputLevel: Float { liveSession?.inputLevel ?? 0 }
+
+    /// How loud the agent's voice is right now, for a waveform or an orb. It is
+    /// measured and read like `inputLevel`.
+    ///
+    /// It is the level of the agent's voice as it arrives, before the device's
+    /// volume. Background sound the agent plays is not counted. It is 0 while
+    /// the agent is silent and when there is no call.
+    public var outputLevel: Float { liveSession?.outputLevel ?? 0 }
 
     /// The ID of the current or last call's session.
     public var sessionId: String? { session?.sessionId }
@@ -53,6 +75,8 @@ public final class Conversation: ObservableObject {
         var published = false
         var result: Result<String, Error>?
         var waiters: [UUID: CheckedContinuation<String, Error>] = [:]
+        /// The tools of this start's call, from before the call exists.
+        var registry = ClientToolRegistry()
     }
 
     private var session: AgentSession?
@@ -60,7 +84,16 @@ public final class Conversation: ObservableObject {
     private var starting: PendingStart?
     /// The start whose call holds the audio route.
     private var platformOwner: PendingStart?
+    /// This conversation's claim on the one call an app can have. Not the
+    /// conversation itself: its call is still ending after it is released,
+    /// and a new conversation can then be given the same address.
+    private let slot = CallSlot.Claim()
     private var tools: [String: ClientToolHandler]
+    /// Each side's audio on its way to the app's frame listener. They outlive calls.
+    private let agentTap = AudioTap()
+    private let microphoneTap = AudioTap()
+    private var fallbackTool: ClientToolHandler?
+    private let mutedSpeechDetection: Bool
     private var streams: [UUID: AsyncStream<ConversationEvent>.Continuation] = [:]
 
     private var liveSession: AgentSession? {
@@ -79,7 +112,9 @@ public final class Conversation: ObservableObject {
         self.defaults = defaults
         self.environment = environment
         audioOutput = options.audioOutput
+        mutedSpeechDetection = options.mutedSpeechDetection
         tools = defaults.clientTools
+        fallbackTool = defaults.fallbackClientTool
     }
 
     deinit {
@@ -88,12 +123,14 @@ public final class Conversation: ObservableObject {
         for stream in streams.values { stream.finish() }
         let session = session
         let environment = environment
-        let id = ObjectIdentifier(self)
+        let slot = slot
         Task { @MainActor in
-            guard let session, session.status != .ended else { return }
+            // Without a live call nothing else frees the slot: a start that
+            // has not run yet finds the conversation gone and frees it too.
+            guard let session, session.status != .ended else { return CallSlot.release(slot) }
             try? await session.end()
             environment.callDidEnd()
-            CallSlot.release(id)
+            CallSlot.release(slot)
         }
     }
 
@@ -141,22 +178,30 @@ public final class Conversation: ObservableObject {
     }
 
     private func beginStart(_ auth: SessionAuth, configure: ((inout SessionOptions) -> Void)?, after previous: PendingStart?) throws -> PendingStart {
-        guard CallSlot.claim(self) else { throw ConversationUsageError.callAlreadyActive }
+        guard CallSlot.claim(slot) else { throw ConversationUsageError.callAlreadyActive }
         var options = defaults
+        // The conversation's tools are the defaults' and what was registered,
+        // removed or replaced since. The per-call options go on top and win.
+        options.clientTools = [:]
+        options.fallbackClientTool = fallbackTool
         configure?(&options)
-        // Tools registered on the conversation apply to every call; the per-call options win.
         options.clientTools = tools.merging(options.clientTools) { _, perCall in perCall }
 
         let pending = PendingStart()
+        pending.registry = ClientToolRegistry(tools: options.clientTools, fallback: options.fallbackClientTool)
         starting = pending
         messages = []
         endReason = nil
         status = .connecting
         let finalOptions = options
-        pending.task = Task { @MainActor [weak self] in
+        pending.task = Task { @MainActor [weak self, slot] in
             // A start that was hung up on releases what it holds before the next one begins.
             _ = await previous?.task?.result
-            guard let self else { throw CancellationError() }
+            guard let self else {
+                // Released before this start ran: nobody is left to free the slot it claimed.
+                CallSlot.release(slot)
+                throw CancellationError()
+            }
             let outcome: Result<String, Error>
             do {
                 outcome = .success(try await self.runStart(pending, auth, finalOptions))
@@ -218,11 +263,21 @@ public final class Conversation: ObservableObject {
                 options: options,
                 dependencies: SessionDependencies(
                     // Created only once a session token is in hand: a failed session request costs no room.
-                    makeTransport: { [environment] in environment.makeTransport() },
+                    makeTransport: { [environment, agentTap, microphoneTap, mutedSpeechDetection, weak self] in
+                        let transport = environment.makeTransport()
+                        transport.setAudioTaps(agent: agentTap, microphone: microphoneTap)
+                        if mutedSpeechDetection {
+                            transport.setMutedSpeechHandler { [weak self] level in self?.heardMutedSpeech(level, from: pending) }
+                        }
+                        // From the first sound: the agent can speak before the start returns.
+                        if let volume = self?.outputVolume, volume != 1 { transport.setOutputVolume(volume) }
+                        return transport
+                    },
                     tokens: environment.tokens,
                     scheduler: environment.scheduler,
                     onEvent: { [weak self] event in self?.handle(event, from: pending) }
-                )
+                ),
+                registry: pending.registry
             )
             // endSession may have run while the session was being set up.
             // That late session never becomes the conversation's: it is closed
@@ -233,6 +288,8 @@ public final class Conversation: ObservableObject {
             }
             session = started
             sessionStart = pending
+            // The volume may have changed while the call was starting.
+            started.setOutputVolume(outputVolume)
             pending.published = true
             // Mirror, do not assume: a start without the microphone joins muted.
             micMuted = started.micMuted
@@ -281,6 +338,14 @@ public final class Conversation: ObservableObject {
         for stream in streams.values { stream.yield(event) }
     }
 
+    private func heardMutedSpeech(_ level: Float, from pending: PendingStart) {
+        // Only for the call that is live, and only while it is muted: a report
+        // that was on its way when the user unmuted or hung up says nothing.
+        guard !pending.cancelled, sessionStart === pending, liveSession != nil, micMuted else { return }
+        let event = ConversationEvent.MutedSpeech(level: level)
+        for stream in streams.values { stream.yield(event) }
+    }
+
     private func upsert(_ message: ChatMessage) {
         if let index = messages.firstIndex(where: { $0.id == message.id }) {
             messages[index] = message
@@ -297,7 +362,7 @@ public final class Conversation: ObservableObject {
         }
         // The slot stays claimed while a newer start of this conversation is on its way.
         if starting == nil || starting === owner, liveSession == nil {
-            CallSlot.release(ObjectIdentifier(self))
+            CallSlot.release(slot)
         }
     }
 
@@ -362,6 +427,20 @@ public final class Conversation: ObservableObject {
         liveSession?.interrupt()
     }
 
+    /// Sets how loud the agent plays, from 0 (silent) to 1 (as its audio
+    /// arrives), for the current call and every later one. A value outside
+    /// that range is brought into it, and a value that is not a number is
+    /// ignored. `outputVolume` has the new value when this returns.
+    ///
+    /// It is a gain on the agent's audio in this conversation's calls and
+    /// nothing else: the phone's volume setting and other apps' audio stay as
+    /// they are, and the phone's volume buttons work on top of it.
+    public func setOutputVolume(_ volume: Float) {
+        guard !volume.isNaN else { return }
+        outputVolume = min(max(volume, 0), 1)
+        liveSession?.setOutputVolume(outputVolume)
+    }
+
     /// Changes where the agent's voice plays, now and for later calls.
     public func setAudioOutput(_ route: AudioOutputRoute) {
         audioOutput = route
@@ -370,10 +449,58 @@ public final class Conversation: ObservableObject {
         }
     }
 
-    /// Registers a client tool for the current call and every later one.
+    /// Hands the agent's audio to `listener` as PCM, frame by frame, to record
+    /// it, draw a waveform from the samples or analyse it. `nil` removes the
+    /// listener. It can be set at any time, also before the first call, and
+    /// stays for every later call.
+    ///
+    /// The frames are the agent's voice as it arrives. **The listener runs on
+    /// a background queue**, and frames queue up behind a slow one: copy the
+    /// samples and return. See `AudioFrameListener` and `AudioFrame`.
+    ///
+    /// Once this has returned, the listener it replaced is not called again.
+    public func setAgentAudioFrameListener(_ listener: AudioFrameListener?) {
+        agentTap.setListener(listener)
+    }
+
+    /// Hands the microphone's audio to `listener`, like
+    /// `setAgentAudioFrameListener(_:)` does for the agent's. The listener is
+    /// not called while the microphone is muted, nor during a call started
+    /// without the microphone until the first unmute.
+    public func setMicrophoneAudioFrameListener(_ listener: AudioFrameListener?) {
+        microphoneTap.setListener(listener)
+    }
+
+    /// Registers a client tool for the current call and every later one. A
+    /// call that is still starting gets it too.
     public func registerClientTool(_ name: String, handler: @escaping ClientToolHandler) {
         tools[name] = handler
-        liveSession?.registerClientTool(name, handler: handler)
+        callRegistries.forEach { $0.tools[name] = handler }
+    }
+
+    /// Removes a client tool, for the current call and every later one. A name
+    /// that is not registered does nothing. A call to the tool that is already
+    /// running finishes and sends its result; later calls to that name go to
+    /// the fallback tool, or fail as "not registered".
+    public func unregisterClientTool(_ name: String) {
+        tools[name] = nil
+        callRegistries.forEach { $0.tools[name] = nil }
+    }
+
+    /// Sets the tool that answers every call to a tool with no handler of its
+    /// own, for the current call and every later one. `nil` removes it. See
+    /// `SessionOptions.fallbackClientTool`.
+    public func registerFallbackClientTool(_ handler: ClientToolHandler?) {
+        fallbackTool = handler
+        callRegistries.forEach { $0.fallback = handler }
+    }
+
+    /// The tools of the call in progress and of a call that is starting.
+    private var callRegistries: [ClientToolRegistry] {
+        var registries: [ClientToolRegistry] = []
+        if liveSession != nil, let sessionStart { registries.append(sessionStart.registry) }
+        if let starting, starting !== sessionStart { registries.append(starting.registry) }
+        return registries
     }
 
     /// Every transcript segment of the current or last call, in conversation

@@ -48,6 +48,14 @@ final class LiveKitTransport: Transport, RoomListener {
 
     private var streams: [String: TextStream] = [:]
 
+    /// Mute a published microphone by silencing its audio and not by muting
+    /// its track, so that the room goes on hearing it.
+    private var muteBySilence = false
+    /// The microphone has been captured and published in this call. It stays published until the call ends.
+    private var microphonePublished = false
+    /// The microphone is muted the room's own way right now, and is unmuted the same way.
+    private var mutedByRoom = false
+
     init(room: RoomAdapter, scheduler: Scheduler, now: @escaping () -> Int64) {
         self.room = room
         self.scheduler = scheduler
@@ -86,6 +94,7 @@ final class LiveKitTransport: Transport, RoomListener {
         replayAgentAttributes()
         if microphone {
             try await room.setMicrophoneEnabled(true)
+            microphonePublished = true
             sdkLog.debug("microphone published")
         }
     }
@@ -170,7 +179,30 @@ final class LiveKitTransport: Transport, RoomListener {
     }
 
     func setMicEnabled(_ enabled: Bool) async throws {
+        if muteBySilence, microphonePublished, !mutedByRoom, room.setMicrophoneSilenced(!enabled) { return }
+        // Without the handler, and before the microphone is published (a call
+        // started without it captures nothing until the first unmute), the
+        // room's own mute. Also when the room could not silence the
+        // microphone: muted must never mean that audio is still sent.
         try await room.setMicrophoneEnabled(enabled)
+        mutedByRoom = !enabled
+        if enabled { microphonePublished = true }
+    }
+
+    func setMutedSpeechHandler(_ handler: @escaping @MainActor @Sendable (Float) -> Void) {
+        muteBySilence = true
+        room.setMutedSpeechHandler(handler)
+    }
+
+    func setAudioTaps(agent: AudioTap, microphone: AudioTap) {
+        room.setAudioTaps(agent: agent, microphone: microphone)
+    }
+
+    var inputLevel: Float { room.inputLevel }
+    var outputLevel: Float { room.outputLevel }
+
+    func setOutputVolume(_ volume: Float) {
+        room.setOutputVolume(volume)
     }
 
     func sendClientEvent(_ message: JSONValue) async throws {
@@ -216,6 +248,10 @@ final class LiveKitTransport: Transport, RoomListener {
     func roomDidDisconnect(reason: String) {
         resumeConnected(throwing: FishAgentError(.connectionFailed, "The room disconnected while joining (\(reason))"))
         report(.disconnected, reason: reason)
+        // The session ends here without asking the transport to disconnect.
+        // The room is left all the same: that is where it lets go of what it
+        // holds for the whole process, the microphone's audio among it.
+        Task { @MainActor [room] in await room.disconnect() }
     }
 
     func roomParticipantDidConnect(attributes: [String: String]) {
