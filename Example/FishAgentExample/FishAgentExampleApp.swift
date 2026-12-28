@@ -54,6 +54,8 @@ private func makeConversation() -> Conversation {
     defaults.fallbackClientTool = fallbackTool
     var options = ConversationOptions()
     options.mutedSpeechDetection = mutedSpeechDetection
+    // `FISH_EXAMPLE_NO_HOLD=1`: interruptions are not holds, as before 1.2.0.
+    options.holdOnInterruption = ProcessInfo.processInfo.environment["FISH_EXAMPLE_NO_HOLD"] != "1"
     return Conversation(defaults: defaults, options: options)
 }
 
@@ -158,6 +160,7 @@ struct CallScreen: View {
         .padding()
         .task { await watchEvents() }
         .task { await runAutomationScript() }
+        .task { await logSystemAudioSignals() }
         .task(id: mutedSpeechHints) {
             guard mutedSpeechHints > 0 else { return }
             showsMutedHint = true
@@ -277,6 +280,29 @@ struct CallScreen: View {
     }
 
     // MARK: - Events
+
+    /// What iOS itself tells about interruptions and the app's state, to see
+    /// which of them ended a hold. Debug builds only.
+    private func logSystemAudioSignals() async {
+        #if DEBUG
+        let center = NotificationCenter.default
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await note in center.notifications(named: AVAudioSession.interruptionNotification) {
+                    let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
+                    let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+                    log("system interruption type=\(type == 1 ? "began" : type == 0 ? "ended" : "\(type)") options=\(options.map(String.init) ?? "nil")")
+                }
+            }
+            group.addTask {
+                for await _ in center.notifications(named: UIApplication.didBecomeActiveNotification) { log("system app didBecomeActive") }
+            }
+            group.addTask {
+                for await _ in center.notifications(named: UIApplication.willResignActiveNotification) { log("system app willResignActive") }
+            }
+        }
+        #endif
+    }
 
     private func watchEvents() async {
         for await event in conversation.events() {
