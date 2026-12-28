@@ -289,7 +289,8 @@ if conversation.onHold { Text("On hold") }
 `onHold` is the state, and `events()` has a `ConversationEvent.HoldChange` for each start and end of a hold. There is nothing to call to start or end one.
 
 - **`micMuted` and `outputVolume` stay the app's own.** A hold changes neither. `setMicMuted` and `setOutputVolume` during a hold are kept, and apply when the call resumes.
-- **Every hold ends by itself.** iOS does not always tell that an interruption is over. A hold also ends when the app comes back to the foreground, and when the call ends; a call that ends while held reports `HoldChange` before its end.
+- **Every hold ends by itself.** iOS does not always tell that an interruption is over: an app that took the audio to play something may never say it is done. A hold also ends when the app comes back to the foreground, and when the call ends; a call that ends while held reports `HoldChange` before its end.
+- **A held app in the background is suspended.** It plays no audio during a hold, so iOS suspends it after a few seconds, and the call's connection waits. When the app comes back, the call reads as `reconnecting` for a few seconds and goes on; what the agent sent meanwhile arrives then.
 - **An iPad's closed cover is not a hold.** It mutes the built-in microphone, and the call goes on.
 - **The agent does not know about a hold.** The SDK sends it nothing while the call is held, so an agent that hangs up after a time of silence does so on a held call too. An agent made in the console hangs up after 60 seconds of silence unless that setting is changed, so a phone call of more than a minute ends the call with the agent. Raise the agent's silence hangup to allow longer holds.
 - **The microphone's frame listener is not called during a hold**, as while muted, and `MutedSpeech` is not emitted.

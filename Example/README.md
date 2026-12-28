@@ -45,7 +45,7 @@ SIMCTL_CHILD_FISH_EXAMPLE_SCRIPT="start; wait 12; msg Where is my order?; wait 1
   xcrun simctl launch --console booted audio.fish.agent.example
 ```
 
-Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `volume <0 to 1>` (the agent's volume), `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `frames <seconds>` (counts the audio frames of both sides and prints their format and peak), `playback` (sets the audio session the way an app that plays its own audio would), `trace <seconds>` (prints both levels for every half second), `tap on|report|off` (frame listeners that stay across commands and calls), `register <tool>`, `unregister <tool>`, `fallback on|off` (client tools during a call), `mem` (prints the app's memory). `FISH_AGENT_TOKEN_URL` overrides the token backend's address, and `FISH_EXAMPLE_MUTED_SPEECH=1` turns muted-speech detection on for the launch.
+Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `ask <text>` (a typed message the agent answers aloud), `interrupt`, `route auto|speaker|earpiece|wired_headset|bluetooth`, `volume <0 to 1>` (the agent's volume), `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `frames <seconds>` (counts the audio frames of both sides and prints their format and peak), `playback` (sets the audio session the way an app that plays its own audio would), `trace <seconds>` (prints both levels for every half second), `tap on|report|off` (frame listeners that stay across commands and calls), `register <tool>`, `unregister <tool>`, `fallback on|off` (client tools during a call), `mem` (prints the app's memory). `FISH_AGENT_TOKEN_URL` overrides the token backend's address, and `FISH_EXAMPLE_MUTED_SPEECH=1` turns muted-speech detection on for the launch.
 
 ## What has been checked
 
@@ -93,6 +93,20 @@ A build of this branch, against an agent with two client tools, one of which the
 | The Release configuration, by hand on the screen | Pass: a call, a tool call, mute with the "You are muted" hint, unmute, the fallback tool, hanging up. |
 | Crash reports on the phone after all of the above | None for the app. |
 | With the screen locked | Not checked again. |
+
+### On an iPhone 12 (iOS 26.6.1), 2026-12-28: what 1.2.0 adds
+
+A Debug build of this branch, run by script. No headset was connected. The interruption came from Safari starting to play audio while the call ran.
+
+| Check | Result |
+|---|---|
+| Where the call plays | Pass. A call starts with `activeAudioOutput` `speaker` and `availableAudioOutputs` `speaker, earpiece`. `earpiece` moves the call to the receiver (the session's output is `Receiver`) and `speaker` back (`Speaker`), each one `AudioOutputChange`. `auto` takes the loudspeaker with no headset. The end of the call reports `active=nil` before `ended`. |
+| A route that is not there | Pass. `bluetooth` with no headset connected changes nothing and gives `device_change_failed` with the routes that can be chosen. |
+| Hold | Pass. Another app starting to play holds the call at once (`HoldChange`, `onHold=true`). |
+| The end of a hold when the app comes back | Pass. iOS does not tell the end of the interruption: pausing Safari's audio gives the app nothing. The hold ends when the app comes back to the foreground. Afterwards the agent is heard (`outputLevel` 0.08 to 0.17, as before the hold) and the microphone works (`inputLevel` 0.01 to 0.04, as before), with no activation of the audio session by the SDK. |
+| A hold of about 25 seconds in the background | The app is suspended a few seconds into the hold, since it plays no audio then: what the agent sent meanwhile arrives when the app comes back. The call then reads as reconnecting for 1 to 6 seconds, comes back, and the agent hears and answers the user. Seen twice. A hold of about 8 seconds came back without reconnecting. |
+| A hold longer than the agent's silence hangup | The call ends as `agent_hangup` about 60 seconds after the last speech, as the docs say. |
+| An incoming phone call, a headset, Siri, an alarm | Not checked. |
 
 ### On an iPhone 16 simulator (iOS 18.5)
 

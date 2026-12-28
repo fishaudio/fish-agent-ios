@@ -353,6 +353,8 @@ struct CallScreen: View {
             case "mute": setMuted(true)
             case "unmute": setMuted(false)
             case "msg": conversation.sendUserMessage(argument)
+            // A typed message the agent answers aloud, to hear its voice at a point of the script.
+            case "ask": conversation.sendUserMessage(argument, audio: true)
             case "interrupt": conversation.interrupt()
             case "route": conversation.setAudioOutput(AudioOutputRoute(rawValue: argument))
             case "volume":
