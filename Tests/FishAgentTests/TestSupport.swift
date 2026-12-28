@@ -297,6 +297,13 @@ func fixtureForm(_ event: ConversationEvent) -> (name: String, payload: JSONValu
             "output": .string(event.output), "outputTruncated": .bool(event.outputTruncated),
         ])
     case let event as ConversationEvent.MutedSpeech: return ("mutedSpeech", ["level": .number(Double(event.level))])
+    // Not in the TypeScript SDK, which has no say over a device's audio: the Android SDK's names.
+    case let event as ConversationEvent.AudioOutputChange:
+        return ("audioOutputChange", [
+            "activeAudioOutput": event.activeAudioOutput.map { .string($0.rawValue) } ?? .null,
+            "availableAudioOutputs": .array(event.availableAudioOutputs.map { .string($0.rawValue) }),
+        ])
+    case let event as ConversationEvent.HoldChange: return ("holdChange", ["onHold": .bool(event.onHold)])
     case let event as ConversationEvent.ToolCallFailed:
         var payload: [String: JSONValue] = [
             "callId": .string(event.callId), "toolName": .string(event.toolName), "source": .string(event.source.rawValue),

@@ -1,6 +1,9 @@
 import AVFoundation
 import Foundation
 import LiveKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// The real device. LiveKit and AVFoundation types stay in this file and the room adapter.
 @MainActor
@@ -18,6 +21,8 @@ final class AppleEnvironment: ConversationEnvironment {
     /// The app's audio session as it was before the call, put back when the call ends.
     private var audioBeforeCall: (category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions)?
     #endif
+    /// The notifications the current call's audio is watched through.
+    private var audioObservers: [NSObjectProtocol] = []
 
     func requestMicrophonePermission() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -48,20 +53,122 @@ final class AppleEnvironment: ConversationEnvironment {
         #endif
     }
 
-    // Only an iPhone or iPad has both a receiver and a loudspeaker to choose
-    // between. Elsewhere the route is recorded and the system picks the output:
-    // tvOS and visionOS have no receiver, and macOS has no AVAudioSession.
+    // Only an iPhone or iPad has more than one place to choose from.
+    // Elsewhere the route is recorded and the system picks the output: tvOS
+    // and visionOS have no receiver, and macOS has no AVAudioSession.
+    //
+    // A route is chosen through the preferred input, since a headset takes
+    // the call's output with its microphone, and through the speaker
+    // override. The system is left to pick among devices of one type.
     func applyAudioOutput(_ route: AudioOutputRoute, callActive: Bool) {
         #if os(iOS)
         // With the speaker preferred, a headset still takes over; without it, the receiver is the default.
         AudioManager.shared.audioSession.isSpeakerOutputPreferred = route != .earpiece
         guard callActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        let inputs = session.availableInputs ?? []
+        func input(_ ports: Set<String>) -> AVAudioSessionPortDescription? {
+            inputs.first { ports.contains($0.portType.rawValue) }
+        }
+        let builtInMic = input([AudioRoutes.builtInMic])
+        let bluetooth = input([AudioRoutes.bluetoothHFP])
+        let wired = input([AudioRoutes.headsetMic, AudioRoutes.usbAudio])
+        let preferred: AVAudioSessionPortDescription?
+        switch route {
+        case .speaker, .earpiece:
+            preferred = builtInMic
+        case .bluetooth:
+            // A headset that only plays (A2DP) has no input: it takes the output by itself.
+            preferred = bluetooth
+        case .wiredHeadset:
+            // Headphones without a microphone take the output by themselves once nothing else is preferred.
+            preferred = wired ?? builtInMic
+        default:
+            // auto, and a route this version does not know.
+            preferred = bluetooth ?? wired
+        }
+        try? session.setPreferredInput(preferred)
         // "speaker" means the loudspeaker even with a headset connected.
-        try? AVAudioSession.sharedInstance().overrideOutputAudioPort(route == .speaker ? .speaker : .none)
+        try? session.overrideOutputAudioPort(route == .speaker ? .speaker : .none)
         #endif
     }
 
+    func currentAudioRoutes() -> AudioRouteState {
+        #if os(iOS) || os(tvOS) || os(visionOS)
+        let session = AVAudioSession.sharedInstance()
+        #if os(iOS)
+        let hasReceiver = UIDevice.current.userInterfaceIdiom == .phone
+        let selectable = true
+        #else
+        let hasReceiver = false
+        let selectable = false
+        #endif
+        return AudioRoutes.state(
+            outputs: session.currentRoute.outputs.map(\.portType.rawValue),
+            inputs: (session.availableInputs ?? []).map(\.portType.rawValue),
+            hasReceiver: hasReceiver,
+            selectable: selectable
+        )
+        #else
+        return .none
+        #endif
+    }
+
+    func startAudioMonitoring(_ handler: @escaping @MainActor (CallAudioSignal) -> Void) {
+        stopAudioMonitoring()
+        #if os(iOS) || os(tvOS) || os(visionOS)
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        audioObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { note in
+            guard let signal = Self.interruptionSignal(note.userInfo) else { return }
+            MainActor.assumeIsolated { handler(signal) }
+        })
+        audioObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            let devicesChanged = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
+            MainActor.assumeIsolated { handler(.routeChanged(devicesChanged: devicesChanged)) }
+        })
+        audioObservers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { _ in
+            MainActor.assumeIsolated { handler(.routeChanged(devicesChanged: true)) }
+        })
+        audioObservers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { handler(.appBecameActive) }
+        })
+        #endif
+    }
+
+    func stopAudioMonitoring() {
+        audioObservers.forEach(NotificationCenter.default.removeObserver)
+        audioObservers = []
+    }
+
+    #if os(iOS) || os(tvOS) || os(visionOS)
+    /// An interruption's start or end. An iPad's built-in microphone muted by
+    /// its closed cover is not an interruption of the call: it goes on with
+    /// the microphone silent, as with any muted microphone.
+    nonisolated private static func interruptionSignal(_ info: [AnyHashable: Any]?) -> CallAudioSignal? {
+        guard let raw = info?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return nil }
+        switch type {
+        case .began:
+            #if os(iOS) || os(visionOS)
+            // AVAudioSessionInterruptionReasonKey, and its value for a built-in
+            // microphone that was muted. The constant is deprecated in the
+            // 27 SDKs in favour of an API those systems do not have before.
+            if info?["AVAudioSessionInterruptionReasonKey"] as? UInt == 2 { return nil }
+            #endif
+            return .interruptionBegan
+        case .ended:
+            return .interruptionEnded
+        @unknown default:
+            return nil
+        }
+    }
+    #endif
+
     func callDidEnd() {
+        // Also when the conversation went away with its call, and never said it stopped watching.
+        stopAudioMonitoring()
         #if os(iOS) || os(tvOS) || os(visionOS)
         // LiveKit deactivates the session when the call's audio stops but
         // leaves the call category behind, which would make other audio in the

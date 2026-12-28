@@ -25,8 +25,24 @@ public final class Conversation: ObservableObject {
     @Published public private(set) var status: ConversationStatus = .idle
     @Published public private(set) var mode: AgentMode = .listening
     @Published public private(set) var micMuted = false
-    /// The route that was asked for. It is not the device audio is playing on right now.
+    /// The route that was asked for. Where the agent's voice plays right now is `activeAudioOutput`.
     @Published public private(set) var audioOutput: AudioOutputRoute
+    /// Where the agent's voice plays in the current call: never `auto`. `nil`
+    /// when there is no call.
+    ///
+    /// It differs from `audioOutput` when that is `auto`, and when the route
+    /// that was asked for is not there: a call always plays somewhere. Besides
+    /// the routes an app can ask for, it can be one the user chose outside the
+    /// app: `airPlay`, `carAudio`, `hdmi`, `lineOut` or `other`.
+    @Published public private(set) var activeAudioOutput: AudioOutputRoute?
+    /// The routes the current call can play on, for a picker: what
+    /// `setAudioOutput(_:)` takes right now besides `auto`, in the order `auto`
+    /// prefers them. A headset is in it while it is connected, `earpiece` on an
+    /// iPhone with no wired headset plugged in. Empty when there is no call,
+    /// and on tvOS, visionOS and macOS, where the system chooses the output.
+    @Published public private(set) var availableAudioOutputs: [AudioOutputRoute] = []
+    /// The call is held while something else has the audio for a while. See `ConversationOptions.holdOnInterruption`.
+    @Published public private(set) var onHold = false
     /// How loud the agent plays, from 0 (silent) to 1 (as its audio arrives). Change it with `setOutputVolume(_:)`.
     @Published public private(set) var outputVolume: Float = 1
     /// The chat log of the current call, streaming entries included (see
@@ -94,6 +110,9 @@ public final class Conversation: ObservableObject {
     private let microphoneTap = AudioTap()
     private var fallbackTool: ClientToolHandler?
     private let mutedSpeechDetection: Bool
+    private let holdOnInterruption: Bool
+    /// The call's routes can be chosen on this device. Known once the call has told its routes.
+    private var audioOutputSelectable = false
     private var streams: [UUID: AsyncStream<ConversationEvent>.Continuation] = [:]
 
     private var liveSession: AgentSession? {
@@ -113,6 +132,7 @@ public final class Conversation: ObservableObject {
         self.environment = environment
         audioOutput = options.audioOutput
         mutedSpeechDetection = options.mutedSpeechDetection
+        holdOnInterruption = options.holdOnInterruption
         tools = defaults.clientTools
         fallbackTool = defaults.fallbackClientTool
     }
@@ -302,6 +322,8 @@ public final class Conversation: ObservableObject {
             } else if platformOwner === pending {
                 // The audio session is live now; a forced speaker route only applies to a live session.
                 environment.applyAudioOutput(audioOutput, callActive: true)
+                environment.startAudioMonitoring { [weak self] signal in self?.callAudio(signal, from: pending) }
+                showAudioRoutes(environment.currentAudioRoutes())
             }
             return started.sessionId
         } catch {
@@ -316,6 +338,8 @@ public final class Conversation: ObservableObject {
         if pending.cancelled { return }
         switch event {
         case let event as ConversationEvent.StatusChange:
+            // What the call showed of its audio is gone before its end is told.
+            if event.status == .ended, pending.published, sessionStart === pending { stopShowingCallAudio() }
             // Before the session is published, an end is a failed start; runStart reports that as idle.
             if pending.published || event.status != .ended {
                 status = event.status
@@ -335,15 +359,63 @@ public final class Conversation: ObservableObject {
         default:
             break
         }
+        publish(event)
+    }
+
+    private func publish(_ event: ConversationEvent) {
         for stream in streams.values { stream.yield(event) }
     }
 
     private func heardMutedSpeech(_ level: Float, from pending: PendingStart) {
         // Only for the call that is live, and only while it is muted: a report
         // that was on its way when the user unmuted or hung up says nothing.
-        guard !pending.cancelled, sessionStart === pending, liveSession != nil, micMuted else { return }
-        let event = ConversationEvent.MutedSpeech(level: level)
-        for stream in streams.values { stream.yield(event) }
+        // A held call's microphone is off for the agent, whatever the app chose.
+        guard !pending.cancelled, sessionStart === pending, liveSession != nil, micMuted, !onHold else { return }
+        publish(ConversationEvent.MutedSpeech(level: level))
+    }
+
+    // MARK: - The call's audio
+
+    /// What the device tells about the call's audio. Only for the call that is
+    /// live and holds the audio: a report on its way when it ended says nothing.
+    private func callAudio(_ signal: CallAudioSignal, from pending: PendingStart) {
+        guard !pending.cancelled, sessionStart === pending, platformOwner === pending, let live = liveSession else { return }
+        switch signal {
+        case let .routeChanged(devicesChanged):
+            // A headset that came or went: the route that was asked for is chosen again among what is there now.
+            if devicesChanged { environment.applyAudioOutput(audioOutput, callActive: true) }
+            showAudioRoutes(environment.currentAudioRoutes())
+        case .interruptionBegan:
+            guard holdOnInterruption else { return }
+            setHeld(true, live)
+        case .interruptionEnded, .appBecameActive:
+            setHeld(false, live)
+        }
+    }
+
+    private func setHeld(_ held: Bool, _ live: AgentSession) {
+        guard onHold != held else { return }
+        live.setHeld(held)
+        onHold = held
+        publish(ConversationEvent.HoldChange(onHold: held))
+    }
+
+    private func showAudioRoutes(_ routes: AudioRouteState) {
+        audioOutputSelectable = routes.selectable
+        guard routes.active != activeAudioOutput || routes.available != availableAudioOutputs else { return }
+        activeAudioOutput = routes.active
+        availableAudioOutputs = routes.available
+        publish(ConversationEvent.AudioOutputChange(activeAudioOutput: routes.active, availableAudioOutputs: routes.available))
+    }
+
+    /// The call is ending: it is not held anymore, and it plays nowhere.
+    private func stopShowingCallAudio() {
+        environment.stopAudioMonitoring()
+        if onHold {
+            onHold = false
+            publish(ConversationEvent.HoldChange(onHold: false))
+        }
+        showAudioRoutes(.none)
     }
 
     private func upsert(_ message: ChatMessage) {
@@ -442,10 +514,31 @@ public final class Conversation: ObservableObject {
     }
 
     /// Changes where the agent's voice plays, now and for later calls.
+    ///
+    /// During a call, a route that is not in `availableAudioOutputs` is not
+    /// taken: `audioOutput` and `activeAudioOutput` stay as they are, and
+    /// `events()` has a `ConversationEvent.Error` with the code
+    /// `deviceChangeFailed`. `auto` is always taken. On tvOS, visionOS and
+    /// macOS any route is taken and the system chooses the output.
+    ///
+    /// Without a call any route is taken, for the next call. A call that
+    /// starts with a route the device does not have then, a headset that is
+    /// not connected for one, plays where it can and moves to that route when
+    /// it comes.
     public func setAudioOutput(_ route: AudioOutputRoute) {
+        let inCall = liveSession != nil && activeAudioOutput != nil
+        if inCall, audioOutputSelectable, route != .auto, !availableAudioOutputs.contains(route) {
+            let choices = availableAudioOutputs.map(\.rawValue).joined(separator: ", ")
+            publish(ConversationEvent.Error(error: FishAgentError(
+                .deviceChangeFailed,
+                "The call cannot play on \(route) right now. It can play on: \(choices)"
+            )))
+            return
+        }
         audioOutput = route
         if platformOwner != nil {
             environment.applyAudioOutput(route, callActive: liveSession != nil)
+            if inCall { showAudioRoutes(environment.currentAudioRoutes()) }
         }
     }
 

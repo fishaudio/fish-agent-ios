@@ -39,7 +39,7 @@ The API is the same on every platform. What differs is the `Info.plist` and the 
 - **tvOS:** `NSMicrophoneUsageDescription`. The microphone comes from a connected iPhone or iPad (Continuity) or a headset.
 - **visionOS:** `NSMicrophoneUsageDescription`. visionOS 26 is the lowest version LiveKit's Swift SDK builds for.
 
-`setAudioOutput` and `ConversationOptions.audioOutput` change the output only on an iPhone or iPad. Elsewhere the route is recorded in `audioOutput` and the system chooses the output. On tvOS and visionOS the SDK still puts the audio session's category back after a call, as on iOS.
+`setAudioOutput` and `ConversationOptions.audioOutput` change the output only on an iPhone or iPad. Elsewhere the route is recorded in `audioOutput` and the system chooses the output. On tvOS and visionOS, `activeAudioOutput` still says where the call plays (`hdmi` on an Apple TV, for one), `availableAudioOutputs` is empty, and a call is held during an interruption as on iOS; the SDK also puts the audio session's category back after a call. macOS has no audio session: there `activeAudioOutput` is `nil` and a call is never held.
 
 No call has been checked yet on a Mac, an Apple TV or a Vision Pro: the SDK is built for them and its tests run on the Mac.
 
@@ -135,6 +135,8 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `mode: AgentMode` | What the agent is doing. |
 | `micMuted: Bool` | |
 | `audioOutput: AudioOutputRoute` | The route that was asked for, not the device audio is playing on. |
+| `activeAudioOutput: AudioOutputRoute?`, `availableAudioOutputs: [AudioOutputRoute]` | Where the call plays right now, and where it can. See [Where the agent plays](#where-the-agent-plays). |
+| `onHold: Bool` | The call is held during an interruption. See [Hold](#hold). |
 | `messages: [ChatMessage]` | The chat log of the current call, streaming entries included (`isFinal` is false while one is streaming). It stays after the call and is emptied when the next call starts. |
 | `endReason: EndReason?` | Why the last call ended. |
 | `events() -> AsyncStream<ConversationEvent>` | What happened. Each call returns a stream of its own; see below. |
@@ -146,14 +148,14 @@ Conversation(defaults: SessionOptions = .init(), options: ConversationOptions = 
 | `setMicMuted(_:) async throws` | |
 | `sendUserMessage(_:audio:)` | A typed message. The agent answers in text only unless `audio` is true. |
 | `sendUserActivity()`, `interrupt()` | |
-| `setAudioOutput(_:)` | `.auto`, `.speaker` or `.earpiece`, during a call or before one. iPhone and iPad only; elsewhere it is recorded and has no effect. |
+| `setAudioOutput(_:)` | `.auto`, `.speaker`, `.earpiece`, `.wiredHeadset` or `.bluetooth`, during a call or before one. See [Where the agent plays](#where-the-agent-plays). |
 | `outputVolume`, `setOutputVolume(_:)` | How loud the agent plays, from 0 to 1. See [The agent's volume](#the-agents-volume). |
 | `registerClientTool(_:handler:)` | For the current call and every later one. |
 | `setAgentAudioFrameListener(_:)`, `setMicrophoneAudioFrameListener(_:)` | Each side's audio as PCM. See [The call's audio as PCM](#the-calls-audio-as-pcm). |
 | `unregisterClientTool(_:)` | Removes a tool, for the current call and every later one. |
 | `registerFallbackClientTool(_:)` | The tool for calls no other tool handles; `nil` removes it. See [A fallback tool](#a-fallback-tool). |
 
-The first six and `outputVolume` are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the phone needs around calls: `audioOutput` and `mutedSpeechDetection` (see [Speech into a muted microphone](#speech-into-a-muted-microphone)).
+The first six, `activeAudioOutput`, `availableAudioOutputs`, `onHold` and `outputVolume` are `@Published`. `SessionOptions` has the same fields as the Web SDK's [session options](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/sessions.md): `origin`, `serverUrl`, `language`, `timezone`, `context`, `overrides`, `dynamicVariables`, `endUserId`, `metadata`, `toolEvents`, `clientTools`, `clientToolTimeout` and `microphone`. `clientToolTimeout` is a `TimeInterval` in seconds (15 by default) where the Web SDK counts milliseconds. `ConversationOptions` holds what the device needs around calls: `audioOutput`, `mutedSpeechDetection` (see [Speech into a muted microphone](#speech-into-a-muted-microphone)) and `holdOnInterruption` (see [Hold](#hold)).
 
 The same rules as the other SDKs:
 
@@ -163,7 +165,7 @@ The same rules as the other SDKs:
 - `sendUserMessage`, `sendUserActivity` and `interrupt` do nothing when there is no call.
 - The start belongs to the conversation. Cancelling the task that called `startSession` (a SwiftUI `.task` whose view went away, for one) stops the wait, not the call. Call `endSession` to hang up. Releasing the `Conversation` also ends its call.
 
-**Events.** `events()` carries the same events as the Web SDK's [event reference](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/events.md), as subclasses of `ConversationEvent`, and one of its own, `MutedSpeech` (see [Speech into a muted microphone](#speech-into-a-muted-microphone)):
+**Events.** `events()` carries the same events as the Web SDK's [event reference](https://github.com/fishaudio/fish-agent-sdk/blob/main/docs/events.md), as subclasses of `ConversationEvent`, and three of its own, the Android SDK's too: `MutedSpeech` (see [Speech into a muted microphone](#speech-into-a-muted-microphone)), `AudioOutputChange` (see [Where the agent plays](#where-the-agent-plays)) and `HoldChange` (see [Hold](#hold)):
 
 ```swift
 for await event in conversation.events() {
@@ -191,7 +193,7 @@ Each call to `events()` makes a new stream, so several parts of an app can liste
 
 A session token shows only its `sessionId`. The rest of it is how the SDK joins the call.
 
-**Left out.** As in the React Native SDK, the browser-only members are not there: `startAudio`, `setOutputVolume`, `setInputDevice`, `setOutputDevice`, audio levels, and the screen wake lock. There is also no `getRoom()`: no LiveKit type appears in the SDK's API, so your app can move to a newer LiveKit 2.x without the SDK changing.
+**Left out.** As in the React Native SDK, the browser-only members are not there: `startAudio`, `setInputDevice`, `setOutputDevice` and the screen wake lock. A route is chosen by type instead, with `setAudioOutput`. There is also no `getRoom()`: no LiveKit type appears in the SDK's API, so your app can move to a newer LiveKit 2.x without the SDK changing.
 
 ## The agent's volume
 
@@ -241,9 +243,63 @@ A tool with a handler of its own never reaches the fallback. The fallback follow
 
 ## Audio
 
-LiveKit configures, activates and deactivates the app's audio session by itself as a call's audio starts and stops. The SDK does not touch activation. It states a route preference, and when the call ends it puts the session's category, mode and options back to what your app had before the call. LiveKit leaves the call category behind, and other audio in the app would otherwise play quieter and ignore the silent switch.
+LiveKit configures, activates and deactivates the app's audio session by itself as a call's audio starts and stops. The SDK does not touch activation. It chooses the call's route, watches the session for route changes and interruptions, and when the call ends it puts the session's category, mode and options back to what your app had before the call. LiveKit leaves the call category behind, and other audio in the app would otherwise play quieter and ignore the silent switch.
 
 During a call the session is `playAndRecord`, in video-chat mode on the speaker and voice-chat mode on the receiver. If your app plays other audio, expect its audio session to be reconfigured for the length of a call. The SDK does not activate the session again afterwards: an app that was playing starts its playback again itself.
+
+### Where the agent plays
+
+`setAudioOutput(_:)` asks for a route, and `audioOutput` is the route that was asked for.
+
+| Route | `rawValue` | |
+|---|---|---|
+| `.auto` | `auto` | The default. A connected Bluetooth headset, otherwise a wired one, otherwise the loudspeaker. Connecting or removing a headset during a call moves the call. |
+| `.speaker` | `speaker` | The loudspeaker, even with a headset connected. |
+| `.earpiece` | `earpiece` | The iPhone's receiver. |
+| `.wiredHeadset` | `wired_headset` | A headset on a cable, or by USB. |
+| `.bluetooth` | `bluetooth` | A Bluetooth headset, hearing aid or speaker. |
+
+A route is a type of place, not one device: with two Bluetooth headsets connected, iOS chooses between them.
+
+`activeAudioOutput` is where the call plays right now, and `availableAudioOutputs` where it can, in the order `auto` prefers them (`bluetooth`, `wiredHeadset`, `speaker`, `earpiece`). Both are about the call in progress: without a call the first is `nil` and the second is empty. A headset is in `availableAudioOutputs` while it is connected. `earpiece` is in it on an iPhone, and not while a wired headset is plugged in, since a call then plays on the headset, as a phone call does. Each change of either is one `ConversationEvent.AudioOutputChange` with both values.
+
+```swift
+// A picker: the route in use, auto, and what the call can play on.
+Menu("Playing on \(conversation.activeAudioOutput?.rawValue ?? "-")") {
+    ForEach([AudioOutputRoute.auto] + conversation.availableAudioOutputs, id: \.self) { route in
+        Button(route.rawValue) { conversation.setAudioOutput(route) }
+    }
+}
+```
+
+`activeAudioOutput` can also be a place the user chose outside your app, which the SDK cannot send the call to: `airPlay` (`airplay`), `carAudio` (`car_audio`), `hdmi`, `lineOut` (`line_out`), or `other` for the rarer ones. They are never in `availableAudioOutputs`. The Android SDK has none of them.
+
+During a call, `setAudioOutput` takes `.auto` and the routes in `availableAudioOutputs`. Asked for another, it changes nothing: `audioOutput` and `activeAudioOutput` stay as they are, and `events()` has an `Error` with the code `deviceChangeFailed`. Without a call it takes any route, for the next call. A call that starts with a route the device does not have at that moment, a headset that is not connected for one, plays where it can, and moves to the route that was asked for when it comes. The same happens when the route a call was asked onto goes away: `audioOutput` keeps the request, and `activeAudioOutput` says where the call plays instead.
+
+A route is chosen through the session's preferred input, since a headset takes the call's audio with its microphone, and through the speaker override. Leave both alone during a call.
+
+### Hold
+
+When something else takes the audio for a while (an incoming phone call, Siri, an alarm, another app that starts playing), the call is put on hold instead of talking over it. The microphone is muted for the agent, the agent is silent, and what it was saying is interrupted. The connection is kept. When the interruption ends, the call resumes by itself.
+
+```swift
+if conversation.onHold { Text("On hold") }
+```
+
+`onHold` is the state, and `events()` has a `ConversationEvent.HoldChange` for each start and end of a hold. There is nothing to call to start or end one.
+
+- **`micMuted` and `outputVolume` stay the app's own.** A hold changes neither. `setMicMuted` and `setOutputVolume` during a hold are kept, and apply when the call resumes.
+- **Every hold ends by itself.** iOS does not always tell that an interruption is over. A hold also ends when the app comes back to the foreground, and when the call ends; a call that ends while held reports `HoldChange` before its end.
+- **An iPad's closed cover is not a hold.** It mutes the built-in microphone, and the call goes on.
+- **The agent does not know about a hold.** The SDK sends it nothing while the call is held, so an agent that hangs up after a time of silence does so on a held call too. An agent made in the console hangs up after 60 seconds of silence unless that setting is changed, so a phone call of more than a minute ends the call with the agent. Raise the agent's silence hangup to allow longer holds.
+- **The microphone's frame listener is not called during a hold**, as while muted, and `MutedSpeech` is not emitted.
+
+To let a call take no notice of interruptions, as before 1.2.0:
+
+```swift
+var options = ConversationOptions()
+options.holdOnInterruption = false
+```
 
 ## Audio levels
 

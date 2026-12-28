@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Changed: a call is held during an interruption**, an incoming phone call for one. Its microphone is muted for the agent, the agent is silent and what it was saying is interrupted, and the call resumes by itself when the interruption ends or the app comes back to the foreground. `Conversation.onHold` is the state and `ConversationEvent.HoldChange` reports each start and end. `micMuted` and `outputVolume` do not change with a hold. In 1.1.0 and before a call took no notice of interruptions; `ConversationOptions.holdOnInterruption = false` keeps that. The SDK sends the agent nothing during a hold, so an agent that hangs up after a time of silence ends a call that is held for longer.
+- **Changed: `setAudioOutput(_:)` during a call takes only a route the call can play on.** Another one changes nothing and is reported as an `Error` with the code `deviceChangeFailed`. Without a call any route is taken, as before.
+- **Headset routes.** `AudioOutputRoute.wiredHeadset` and `.bluetooth`. `auto` prefers a Bluetooth headset, then a wired one, then the loudspeaker.
+- **Where the agent's voice plays, and where it can.** `Conversation.activeAudioOutput` is the route the call plays on, and `availableAudioOutputs` the routes it can play on right now, for a picker. `ConversationEvent.AudioOutputChange` reports each change of either. `audioOutput` is still the route that was asked for. `activeAudioOutput` can also be `airPlay`, `carAudio`, `hdmi`, `lineOut` or `other`, places the user chose outside the app.
+
 ## 1.1.0
 
 - **Audio levels.** `Conversation.inputLevel` and `outputLevel` say how loud the microphone and the agent's voice are right now, from 0 to 1, for a meter or an orb. They are measured on the device from the call's audio and are not published: read them each time you draw.

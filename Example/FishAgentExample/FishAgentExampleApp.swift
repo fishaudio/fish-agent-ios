@@ -88,13 +88,23 @@ struct CallScreen: View {
                 .buttonStyle(.borderedProminent)
                 Button(conversation.micMuted ? "Unmute" : "Mute") { setMuted(!conversation.micMuted) }
                     .disabled(!isLive)
-                Button("Audio: \(conversation.audioOutput.rawValue)") {
-                    let routes: [AudioOutputRoute] = [.auto, .speaker, .earpiece]
-                    let next = routes[((routes.firstIndex(of: conversation.audioOutput) ?? -1) + 1) % routes.count]
-                    conversation.setAudioOutput(next)
+                // During a call: auto and what the call can play on now. Before one: any route, for the next call.
+                Menu("Audio: \(conversation.audioOutput.rawValue)") {
+                    let routes: [AudioOutputRoute] = isLive
+                        ? [.auto] + conversation.availableAudioOutputs
+                        : [.auto, .bluetooth, .wiredHeadset, .speaker, .earpiece]
+                    ForEach(routes, id: \.self) { route in
+                        Button(route.rawValue) { conversation.setAudioOutput(route) }
+                    }
                 }
             }
             .buttonStyle(.bordered)
+            if let playing = conversation.activeAudioOutput {
+                Text("Playing on: \(playing.rawValue)").font(.footnote)
+            }
+            if conversation.onHold {
+                Text("On hold. The call resumes when the interruption ends.").font(.footnote).foregroundColor(.orange)
+            }
             HStack {
                 Text("Agent volume").font(.footnote)
                 Slider(
@@ -287,6 +297,10 @@ struct CallScreen: View {
             case let event as ConversationEvent.MutedSpeech:
                 log("muted-speech level=\(String(format: "%.3f", event.level))")
                 mutedSpeechHints += 1
+            case let event as ConversationEvent.AudioOutputChange:
+                let available = event.availableAudioOutputs.map(\.rawValue).joined(separator: ",")
+                log("audio-output active=\(event.activeAudioOutput?.rawValue ?? "nil") available=\(available)")
+            case let event as ConversationEvent.HoldChange: log("hold onHold=\(event.onHold)")
             default: break
             }
         }
@@ -306,7 +320,8 @@ struct CallScreen: View {
 
     private var stateLine: String {
         "status=\(conversation.status.rawValue) mode=\(conversation.mode.rawValue) muted=\(conversation.micMuted) "
-            + "route=\(conversation.audioOutput.rawValue) endReason=\(conversation.endReason?.rawValue ?? "nil")"
+            + "route=\(conversation.audioOutput.rawValue) active=\(conversation.activeAudioOutput?.rawValue ?? "nil") "
+            + "onHold=\(conversation.onHold) endReason=\(conversation.endReason?.rawValue ?? "nil")"
     }
 
     /// Runs a script of commands given in the `FISH_EXAMPLE_SCRIPT` environment
