@@ -171,13 +171,58 @@ final class AgentSession: TransportDelegate {
 
     var inputLevel: Float { status == .ended ? 0 : transport.inputLevel }
     var outputLevel: Float { status == .ended ? 0 : transport.outputLevel }
+
+    /// The call is held: the microphone is off for the agent and the agent is
+    /// silent. `micMuted` and the volume stay the app's own, and apply again
+    /// when the hold ends.
+    private(set) var held = false
+    /// A hold that began while the call was not connected, reconnecting for
+    /// one, owes the agent its interrupt: it is sent once the call is
+    /// connected and the agent speaks into the hold.
+    private var interruptOwed = false
+    /// The volume the app asked for, applied whenever the call is not held.
+    private var volume: Float = 1
+
     func setOutputVolume(_ volume: Float) {
-        guard status != .ended else { return }
+        self.volume = volume
+        guard status != .ended, !held else { return }
         transport.setOutputVolume(volume)
     }
 
-    /// After a start without the microphone, the first unmute captures and publishes it.
+    /// Holds the call or resumes it. A hold interrupts what the agent was
+    /// saying, once, and sends nothing else: there is no hold in the protocol
+    /// yet. A microphone the transport cannot turn off or on again is
+    /// reported, and the call is held or resumed all the same.
+    func setHeld(_ hold: Bool) {
+        guard status != .ended, hold != held else { return }
+        held = hold
+        transport.setOutputVolume(hold ? 0 : volume)
+        if hold, status == .connected { interrupt() }
+        interruptOwed = hold && status != .connected
+        // A microphone the app has muted stays as it is.
+        guard !micMuted else { return }
+        Task { @MainActor in
+            // By the time this runs, the app may have muted, or the hold ended again: the newest state wins.
+            guard self.status != .ended, self.held == hold, !self.micMuted else { return }
+            do {
+                try await self.transport.setMicEnabled(!hold)
+            } catch {
+                self.emit(ConversationEvent.Error(error: FishAgentError(
+                    .connectionFailed,
+                    hold ? "Could not mute the microphone for the hold" : "Could not turn the microphone on again after the hold",
+                    underlyingError: error
+                )))
+            }
+        }
+    }
+
+    /// After a start without the microphone, the first unmute captures and
+    /// publishes it. During a hold it is recorded, and applies when the hold ends.
     func setMicMuted(_ muted: Bool) async throws {
+        if held {
+            micMuted = muted
+            return
+        }
         let previous = micMuted
         micMuted = muted
         do {
@@ -261,12 +306,23 @@ final class AgentSession: TransportDelegate {
         guard status != next else { return }
         status = next
         emit(ConversationEvent.StatusChange(status: next))
+        interruptIntoHold()
     }
 
     private func setMode(_ next: AgentMode) {
         guard mode != next else { return }
         mode = next
         emit(ConversationEvent.ModeChange(mode: next))
+        interruptIntoHold()
+    }
+
+    /// The one interrupt of a hold that began while the call was not
+    /// connected, sent when there is something to interrupt: the agent
+    /// speaking, which the user would not hear.
+    private func interruptIntoHold() {
+        guard interruptOwed, held, status == .connected, mode == .speaking else { return }
+        interruptOwed = false
+        interrupt()
     }
 
     private func handleAgentPresent() {

@@ -45,6 +45,29 @@ final class FakeEnvironment: ConversationEnvironment {
     func callWillStart() { callStarts += 1 }
 
     func callDidEnd() { callEnds += 1 }
+
+    /// Where call audio plays, as the device would tell it. Change it, then `tell(_:)` the conversation.
+    var audioRoutes = AudioRouteState(active: .speaker, available: [.speaker, .earpiece], selectable: true)
+    private(set) var audioHandler: (@MainActor (CallAudioSignal) -> Void)?
+    /// The handler of the last call, also after it stopped listening: a report can still be on its way.
+    private(set) var lastAudioHandler: (@MainActor (CallAudioSignal) -> Void)?
+    var monitoringStarts = 0
+
+    func currentAudioRoutes() -> AudioRouteState { audioRoutes }
+
+    func startAudioMonitoring(_ handler: @escaping @MainActor (CallAudioSignal) -> Void) {
+        monitoringStarts += 1
+        audioHandler = handler
+        lastAudioHandler = handler
+    }
+
+    func stopAudioMonitoring() { audioHandler = nil }
+
+    /// What the device tells, to the call that listens.
+    func tell(_ signal: CallAudioSignal) { audioHandler?(signal) }
+
+    /// What the device tells late, after the call stopped listening.
+    func tellLate(_ signal: CallAudioSignal) { lastAudioHandler?(signal) }
 }
 
 @MainActor
@@ -432,12 +455,12 @@ final class ConversationTests: XCTestCase {
         let secondStream = conversation.events()
         let first = Task { @MainActor in
             var seen: [String] = []
-            for await event in firstStream { seen.append(fixtureForm(event).name); if seen.count == 3 { break } }
+            for await event in firstStream { seen.append(fixtureForm(event).name); if seen.count == 4 { break } }
             return seen
         }
         let second = Task { @MainActor in
             var seen: [String] = []
-            for await event in secondStream { seen.append(fixtureForm(event).name); if seen.count == 3 { break } }
+            for await event in secondStream { seen.append(fixtureForm(event).name); if seen.count == 4 { break } }
             return seen
         }
         try await conversation.startSession(auth)
@@ -451,7 +474,8 @@ final class ConversationTests: XCTestCase {
         await settle()
         environment.transport.agentState("thinking")
         let all = [await first.value, await second.value]
-        XCTAssertEqual(all, [["statusChange", "connect", "modeChange"], ["statusChange", "connect", "modeChange"]])
+        let expected = ["statusChange", "connect", "audioOutputChange", "modeChange"]
+        XCTAssertEqual(all, [expected, expected])
         let lateSeen = await late.value
         XCTAssertEqual(lateSeen, ["modeChange"])
         XCTAssertEqual(conversation.mode, .thinking)

@@ -17,6 +17,11 @@ protocol ConversationEnvironment: AnyObject, Sendable {
     func applyAudioOutput(_ route: AudioOutputRoute, callActive: Bool)
     /// The call is over and its room is gone: put the app's audio back the way it was.
     func callDidEnd()
+    /// Where call audio plays now, and where it can. `.none` where the device does not tell.
+    func currentAudioRoutes() -> AudioRouteState
+    /// Starts telling `handler` what happens to the call's audio, until `stopAudioMonitoring`. A second start replaces the first.
+    func startAudioMonitoring(_ handler: @escaping @MainActor (CallAudioSignal) -> Void)
+    func stopAudioMonitoring()
 }
 
 /// One call per process. The audio session is process-wide: two calls at once

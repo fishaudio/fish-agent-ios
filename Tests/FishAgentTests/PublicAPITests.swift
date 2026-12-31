@@ -29,10 +29,15 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
 
     var phone = ConversationOptions(audioOutput: .speaker)
     phone.mutedSpeechDetection = true
+    phone.holdOnInterruption = false
     _ = Conversation(defaults: defaults, options: phone)
     let made = Conversation(defaults: defaults, options: ConversationOptions(audioOutput: .speaker))
     _ = (made.status, made.mode, made.micMuted, made.audioOutput, made.messages, made.endReason)
     _ = (made.isSpeaking, made.sessionId, made.transcript)
+    let playing: AudioOutputRoute? = made.activeAudioOutput
+    let choices: [AudioOutputRoute] = made.availableAudioOutputs
+    let held: Bool = made.onHold
+    _ = (playing, choices, held)
     let levels: (Float, Float) = (made.inputLevel, made.outputLevel)
     _ = levels
 
@@ -45,6 +50,8 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
     conversation.sendUserActivity()
     conversation.interrupt()
     conversation.setAudioOutput(.earpiece)
+    conversation.setAudioOutput(.wiredHeadset)
+    conversation.setAudioOutput(.bluetooth)
     conversation.setOutputVolume(0.5)
     let _: Float = conversation.outputVolume
     conversation.registerClientTool("ping") { _, _ in nil }
@@ -83,6 +90,13 @@ private func anApp(_ conversation: Conversation, tokenJSON: Data) async throws {
         case let event as ConversationEvent.MutedSpeech:
             let level: Float = event.level
             _ = level
+        case let event as ConversationEvent.AudioOutputChange:
+            let active: AudioOutputRoute? = event.activeAudioOutput
+            let available: [AudioOutputRoute] = event.availableAudioOutputs
+            _ = (active, available)
+        case let event as ConversationEvent.HoldChange:
+            let held: Bool = event.onHold
+            _ = held
         case let event as ConversationEvent.Error:
             let error: FishAgentError = event.error
             _ = (error.code, error.message, error.statusCode, error.stage, error.recovered, error.underlyingError)
@@ -117,7 +131,11 @@ final class PublicAPITests: XCTestCase {
             ]
         )
         XCTAssertEqual([FishAgentError.Stage.llm, .stt, .tts, .runtime].map(\.rawValue), ["llm", "stt", "tts", "runtime"])
-        XCTAssertEqual([AudioOutputRoute.auto, .speaker, .earpiece].map(\.rawValue), ["auto", "speaker", "earpiece"])
+        XCTAssertEqual(
+            [AudioOutputRoute.auto, .speaker, .earpiece, .wiredHeadset, .bluetooth, .airPlay, .carAudio, .hdmi, .lineOut, .other]
+                .map(\.rawValue),
+            ["auto", "speaker", "earpiece", "wired_headset", "bluetooth", "airplay", "car_audio", "hdmi", "line_out", "other"]
+        )
         XCTAssertEqual(
             [ToolCallSource.client, .webhook, .mcp, .builtin, .background, .unknown].map(\.rawValue),
             ["client", "webhook", "mcp", "builtin", "background", "unknown"]

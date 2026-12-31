@@ -276,6 +276,29 @@ public extension ConversationEvent {
         }
     }
 
+    /// Where the agent's voice plays, or where it can, changed: a headset was
+    /// connected or removed, for one. One event for each change of either,
+    /// with both values. See `Conversation.activeAudioOutput` and
+    /// `Conversation.availableAudioOutputs`.
+    final class AudioOutputChange: ConversationEvent, @unchecked Sendable {
+        public let activeAudioOutput: AudioOutputRoute?
+        public let availableAudioOutputs: [AudioOutputRoute]
+
+        init(activeAudioOutput: AudioOutputRoute?, availableAudioOutputs: [AudioOutputRoute]) {
+            self.activeAudioOutput = activeAudioOutput
+            self.availableAudioOutputs = availableAudioOutputs
+        }
+    }
+
+    /// A hold started or ended. See `ConversationOptions.holdOnInterruption`.
+    final class HoldChange: ConversationEvent, @unchecked Sendable {
+        public let onHold: Bool
+
+        init(onHold: Bool) {
+            self.onHold = onHold
+        }
+    }
+
     /// The user spoke while the microphone was muted. Emitted only with
     /// `ConversationOptions.mutedSpeechDetection` on, and at most once every
     /// 3 seconds. `level` is how loud the speech was, on the scale of

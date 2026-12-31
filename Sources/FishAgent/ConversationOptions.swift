@@ -11,15 +11,36 @@ public struct AudioOutputRoute: RawRepresentable, Hashable, Sendable, CustomStri
     public init(rawValue: String) { self.rawValue = rawValue }
     public var description: String { rawValue }
 
-    /// A connected Bluetooth or wired headset wins; otherwise the loudspeaker.
+    /// A connected Bluetooth headset, otherwise a wired one, otherwise the
+    /// loudspeaker. Connecting or removing a headset during a call moves the call.
     public static let auto = AudioOutputRoute(rawValue: "auto")
     /// The loudspeaker, even with a headset connected.
     public static let speaker = AudioOutputRoute(rawValue: "speaker")
     /// The phone's receiver, held to the ear.
     public static let earpiece = AudioOutputRoute(rawValue: "earpiece")
+    /// A headset on a cable, or by USB.
+    public static let wiredHeadset = AudioOutputRoute(rawValue: "wired_headset")
+    /// A Bluetooth headset, hearing aid or speaker. A route is a type of
+    /// place, not one device: with two connected, the system chooses.
+    public static let bluetooth = AudioOutputRoute(rawValue: "bluetooth")
+
+    // Where audio can play that the SDK cannot send it to. They appear in
+    // `Conversation.activeAudioOutput` only, never in `availableAudioOutputs`,
+    // and `setAudioOutput(_:)` does not take them during a call.
+
+    /// An AirPlay device. The user picks one in Control Center.
+    public static let airPlay = AudioOutputRoute(rawValue: "airplay")
+    /// A car's audio system, over CarPlay.
+    public static let carAudio = AudioOutputRoute(rawValue: "car_audio")
+    /// A display or receiver over HDMI, as on an Apple TV.
+    public static let hdmi = AudioOutputRoute(rawValue: "hdmi")
+    /// A line-level output, a dock connector's for one.
+    public static let lineOut = AudioOutputRoute(rawValue: "line_out")
+    /// Any other output, DisplayPort or Thunderbolt audio for one.
+    public static let other = AudioOutputRoute(rawValue: "other")
 }
 
-/// What the phone needs around calls, on top of `SessionOptions`.
+/// What the device needs around calls, on top of `SessionOptions`.
 public struct ConversationOptions: Sendable {
     /// Where the agent's voice plays when a call starts. Change it during a call with `Conversation.setAudioOutput(_:)`.
     public var audioOutput: AudioOutputRoute
@@ -34,6 +55,18 @@ public struct ConversationOptions: Sendable {
     /// of a muted microphone. The system's microphone indicator stays on while
     /// muted. With it off, mute is the transport's own.
     public var mutedSpeechDetection = false
+
+    /// Whether a call is held while the system gives the audio to something
+    /// else for a while: an incoming phone call, Siri, an alarm, another app
+    /// that starts playing. On by default.
+    ///
+    /// While held, the microphone is muted for the agent, the agent is
+    /// silent, and what it was saying is interrupted; the connection is kept.
+    /// The call resumes by itself when the interruption ends, or when the app
+    /// comes back to the foreground. `Conversation.onHold` is the state, and
+    /// `ConversationEvent.HoldChange` reports each start and end. Off, a call
+    /// takes no notice of interruptions, as before 1.2.0.
+    public var holdOnInterruption = true
 
     public init(audioOutput: AudioOutputRoute = .auto) {
         self.audioOutput = audioOutput

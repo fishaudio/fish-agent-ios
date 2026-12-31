@@ -54,6 +54,8 @@ private func makeConversation() -> Conversation {
     defaults.fallbackClientTool = fallbackTool
     var options = ConversationOptions()
     options.mutedSpeechDetection = mutedSpeechDetection
+    // `FISH_EXAMPLE_NO_HOLD=1`: interruptions are not holds, as before 1.2.0.
+    options.holdOnInterruption = ProcessInfo.processInfo.environment["FISH_EXAMPLE_NO_HOLD"] != "1"
     return Conversation(defaults: defaults, options: options)
 }
 
@@ -88,13 +90,23 @@ struct CallScreen: View {
                 .buttonStyle(.borderedProminent)
                 Button(conversation.micMuted ? "Unmute" : "Mute") { setMuted(!conversation.micMuted) }
                     .disabled(!isLive)
-                Button("Audio: \(conversation.audioOutput.rawValue)") {
-                    let routes: [AudioOutputRoute] = [.auto, .speaker, .earpiece]
-                    let next = routes[((routes.firstIndex(of: conversation.audioOutput) ?? -1) + 1) % routes.count]
-                    conversation.setAudioOutput(next)
+                // During a call: auto and what the call can play on now. Before one: any route, for the next call.
+                Menu("Audio: \(conversation.audioOutput.rawValue)") {
+                    let routes: [AudioOutputRoute] = isLive
+                        ? [.auto] + conversation.availableAudioOutputs
+                        : [.auto, .bluetooth, .wiredHeadset, .speaker, .earpiece]
+                    ForEach(routes, id: \.self) { route in
+                        Button(route.rawValue) { conversation.setAudioOutput(route) }
+                    }
                 }
             }
             .buttonStyle(.bordered)
+            if let playing = conversation.activeAudioOutput {
+                Text("Playing on: \(playing.rawValue)").font(.footnote)
+            }
+            if conversation.onHold {
+                Text("On hold. The call resumes when the interruption ends.").font(.footnote).foregroundColor(.orange)
+            }
             HStack {
                 Text("Agent volume").font(.footnote)
                 Slider(
@@ -148,6 +160,7 @@ struct CallScreen: View {
         .padding()
         .task { await watchEvents() }
         .task { await runAutomationScript() }
+        .task { await logSystemAudioSignals() }
         .task(id: mutedSpeechHints) {
             guard mutedSpeechHints > 0 else { return }
             showsMutedHint = true
@@ -268,6 +281,29 @@ struct CallScreen: View {
 
     // MARK: - Events
 
+    /// What iOS itself tells about interruptions and the app's state, to see
+    /// which of them ended a hold. Debug builds only.
+    private func logSystemAudioSignals() async {
+        #if DEBUG
+        let center = NotificationCenter.default
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await note in center.notifications(named: AVAudioSession.interruptionNotification) {
+                    let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
+                    let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+                    log("system interruption type=\(type == 1 ? "began" : type == 0 ? "ended" : "\(type)") options=\(options.map(String.init) ?? "nil")")
+                }
+            }
+            group.addTask {
+                for await _ in center.notifications(named: UIApplication.didBecomeActiveNotification) { log("system app didBecomeActive") }
+            }
+            group.addTask {
+                for await _ in center.notifications(named: UIApplication.willResignActiveNotification) { log("system app willResignActive") }
+            }
+        }
+        #endif
+    }
+
     private func watchEvents() async {
         for await event in conversation.events() {
             // Each kind of event is a type. New kinds arrive in minor releases, so there is always a `default`.
@@ -287,6 +323,10 @@ struct CallScreen: View {
             case let event as ConversationEvent.MutedSpeech:
                 log("muted-speech level=\(String(format: "%.3f", event.level))")
                 mutedSpeechHints += 1
+            case let event as ConversationEvent.AudioOutputChange:
+                let available = event.availableAudioOutputs.map(\.rawValue).joined(separator: ",")
+                log("audio-output active=\(event.activeAudioOutput?.rawValue ?? "nil") available=\(available)")
+            case let event as ConversationEvent.HoldChange: log("hold onHold=\(event.onHold)")
             default: break
             }
         }
@@ -306,7 +346,8 @@ struct CallScreen: View {
 
     private var stateLine: String {
         "status=\(conversation.status.rawValue) mode=\(conversation.mode.rawValue) muted=\(conversation.micMuted) "
-            + "route=\(conversation.audioOutput.rawValue) endReason=\(conversation.endReason?.rawValue ?? "nil")"
+            + "route=\(conversation.audioOutput.rawValue) active=\(conversation.activeAudioOutput?.rawValue ?? "nil") "
+            + "onHold=\(conversation.onHold) endReason=\(conversation.endReason?.rawValue ?? "nil")"
     }
 
     /// Runs a script of commands given in the `FISH_EXAMPLE_SCRIPT` environment
@@ -338,6 +379,8 @@ struct CallScreen: View {
             case "mute": setMuted(true)
             case "unmute": setMuted(false)
             case "msg": conversation.sendUserMessage(argument)
+            // A typed message the agent answers aloud, to hear its voice at a point of the script.
+            case "ask": conversation.sendUserMessage(argument, audio: true)
             case "interrupt": conversation.interrupt()
             case "route": conversation.setAudioOutput(AudioOutputRoute(rawValue: argument))
             case "volume":

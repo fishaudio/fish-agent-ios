@@ -45,7 +45,7 @@ SIMCTL_CHILD_FISH_EXAMPLE_SCRIPT="start; wait 12; msg Where is my order?; wait 1
   xcrun simctl launch --console booted audio.fish.agent.example
 ```
 
-Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `interrupt`, `route auto|speaker|earpiece`, `volume <0 to 1>` (the agent's volume), `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `frames <seconds>` (counts the audio frames of both sides and prints their format and peak), `playback` (sets the audio session the way an app that plays its own audio would), `trace <seconds>` (prints both levels for every half second), `tap on|report|off` (frame listeners that stay across commands and calls), `register <tool>`, `unregister <tool>`, `fallback on|off` (client tools during a call), `mem` (prints the app's memory). `FISH_AGENT_TOKEN_URL` overrides the token backend's address, and `FISH_EXAMPLE_MUTED_SPEECH=1` turns muted-speech detection on for the launch.
+Commands: `start`, `start-text` (no microphone), `start-public agentId|serverUrl|origin`, `hangup`, `mute`, `unmute`, `msg <text>`, `ask <text>` (a typed message the agent answers aloud), `interrupt`, `route auto|speaker|earpiece|wired_headset|bluetooth`, `volume <0 to 1>` (the agent's volume), `restart` (hangs up and calls again at once), `wait <seconds>`, `audio` (prints the audio session), `levels <seconds>` (prints the loudest microphone and agent level over that time), `frames <seconds>` (counts the audio frames of both sides and prints their format and peak), `playback` (sets the audio session the way an app that plays its own audio would), `trace <seconds>` (prints both levels for every half second), `tap on|report|off` (frame listeners that stay across commands and calls), `register <tool>`, `unregister <tool>`, `fallback on|off` (client tools during a call), `mem` (prints the app's memory). `FISH_AGENT_TOKEN_URL` overrides the token backend's address, `FISH_EXAMPLE_MUTED_SPEECH=1` turns muted-speech detection on for the launch, and `FISH_EXAMPLE_NO_HOLD=1` turns holds off (`holdOnInterruption = false`).
 
 ## What has been checked
 
@@ -93,6 +93,28 @@ A build of this branch, against an agent with two client tools, one of which the
 | The Release configuration, by hand on the screen | Pass: a call, a tool call, mute with the "You are muted" hint, unmute, the fallback tool, hanging up. |
 | Crash reports on the phone after all of the above | None for the app. |
 | With the screen locked | Not checked again. |
+
+### On an iPhone 12 (iOS 26.6.1), 2026-12-28: what 1.2.0 adds
+
+A Debug build of this branch, run by script, unless a row says otherwise. No headset was connected. Interruptions came from Safari starting to play audio, and from a timer of the Clock app going off, while the call ran. The script logged iOS's own interruption notifications next to the SDK's events.
+
+| Check | Result |
+|---|---|
+| Where the call plays | Pass. A call starts with `activeAudioOutput` `speaker` and `availableAudioOutputs` `speaker, earpiece`. `earpiece` moves the call to the receiver (the session's output is `Receiver`) and `speaker` back (`Speaker`), each one `AudioOutputChange`. `auto` takes the loudspeaker with no headset. The end of the call reports `active=nil` before `ended`. |
+| A route that is not there | Pass. `bluetooth` with no headset connected changes nothing and gives `device_change_failed` with the routes that can be chosen. |
+| Hold | Pass. Another app starting to play holds the call at once (`HoldChange`, `onHold=true`). |
+| The end of a hold when the app comes back | Pass. iOS does not tell the end of the interruption: pausing Safari's audio gives the app nothing. The hold ends when the app comes back to the foreground. Afterwards the agent is heard (`outputLevel` 0.08 to 0.17, as before the hold) and the microphone works (`inputLevel` 0.01 to 0.04, as before), with no activation of the audio session by the SDK. |
+| A hold of about 25 seconds in the background | The app is suspended a few seconds into the hold, since it plays no audio then: what the agent sent meanwhile arrives when the app comes back. The call then reads as reconnecting for 1 to 6 seconds, comes back, and the agent hears and answers the user. Seen twice. A hold of about 8 seconds came back without reconnecting. |
+| A hold longer than the agent's silence hangup | The call ends as `agent_hangup` about 60 seconds after the last speech, as the docs say. |
+| A timer that goes off during a call, the app in the foreground | Pass, 3 times. The call is held and the screen shows "On hold". Stopping the timer makes iOS tell the end of the interruption (`ended`, with the option to resume), and the hold ends by that, without the app leaving the foreground. The agent is heard and answers afterwards. In 1 of the 3 the call read as reconnecting 7 seconds after the hold ended, came back after 8 seconds, and the agent did not answer the next message; the cause was not found. |
+| Mute and volume set during a hold | Pass. A mute during the hold leaves the microphone off after it (`inputLevel` 0) until the unmute, after which it moves again. `outputVolume` reads the value set during the hold. |
+| Holds turned off (`FISH_EXAMPLE_NO_HOLD=1`) | Pass. Another app's audio gives no `HoldChange`, and the call works afterwards. |
+| The screen locked during a call | Pass. The agent is heard with the screen locked and the microphone moves; locking is no hold. |
+| An iPad (simulator) | Pass. `availableAudioOutputs` is `speaker` alone, and `earpiece` is refused with `device_change_failed`. |
+| The Release configuration, by hand on the screen | Pass. The audio menu offers auto, speaker and earpiece during a call and every route before one; earpiece shows "Playing on: earpiece", auto "Playing on: speaker"; hanging up removes the line and keeps the route asked for. |
+| AirPlay | Not checked: the phone offered no AirPlay device for the call. |
+| Crash reports on the phone after all of the above | None for the app. |
+| An incoming phone call, a headset, Siri | Not checked. |
 
 ### On an iPhone 16 simulator (iOS 18.5)
 
