@@ -455,4 +455,36 @@ final class CallAudioTests: XCTestCase {
         XCTAssertTrue(conversation.onHold)
         XCTAssertEqual(interrupts(environment.transport), 0, "nothing is sent to an agent that cannot be reached")
     }
+
+    func testAHoldBegunWhileReconnectingInterruptsTheAgentWhenItSpeaksIntoTheHold() async throws {
+        let (conversation, environment, _) = try await call()
+        environment.transport.state(.reconnecting)
+        environment.tell(.interruptionBegan)
+        environment.transport.state(.connected)
+        await settle()
+        XCTAssertEqual(interrupts(environment.transport), 0, "an agent that is not speaking has nothing to interrupt")
+
+        environment.transport.transcription("a1", .agent, "Hello", isFinal: false)
+        await settle()
+        XCTAssertEqual(interrupts(environment.transport), 1, "what it says into the hold is interrupted")
+
+        environment.transport.transcription("a1", .agent, "Hello", isFinal: true)
+        environment.transport.transcription("a2", .agent, "Are you", isFinal: false)
+        await settle()
+        XCTAssertEqual(interrupts(environment.transport), 1, "once for the hold")
+        XCTAssertTrue(conversation.onHold)
+    }
+
+    func testAHoldBegunWhileReconnectingAndOverBeforeTheAgentSpeaksOwesNothing() async throws {
+        let (conversation, environment, _) = try await call()
+        environment.transport.state(.reconnecting)
+        environment.tell(.interruptionBegan)
+        environment.tell(.interruptionEnded)
+        environment.transport.state(.connected)
+        environment.transport.transcription("a1", .agent, "Hello", isFinal: false)
+        await settle()
+
+        XCTAssertFalse(conversation.onHold)
+        XCTAssertEqual(interrupts(environment.transport), 0)
+    }
 }

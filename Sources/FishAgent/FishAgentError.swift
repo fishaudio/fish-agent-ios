@@ -24,7 +24,7 @@ public struct FishAgentError: Error, LocalizedError, Sendable {
         public static let unsupportedTransport = Code(rawValue: "unsupported_transport")
         /// The microphone permission is not granted.
         public static let micPermissionDenied = Code(rawValue: "mic_permission_denied")
-        /// A requested audio device could not be activated. Not raised by this SDK today.
+        /// A route asked for during a call is not one the call can play on right now. See ``Conversation/setAudioOutput(_:)``.
         public static let deviceChangeFailed = Code(rawValue: "device_change_failed")
         /// The realtime connection could not be set up, or a message could not be sent.
         public static let connectionFailed = Code(rawValue: "connection_failed")

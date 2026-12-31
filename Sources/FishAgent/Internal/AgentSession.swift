@@ -176,6 +176,10 @@ final class AgentSession: TransportDelegate {
     /// silent. `micMuted` and the volume stay the app's own, and apply again
     /// when the hold ends.
     private(set) var held = false
+    /// A hold that began while the call was not connected, reconnecting for
+    /// one, owes the agent its interrupt: it is sent once the call is
+    /// connected and the agent speaks into the hold.
+    private var interruptOwed = false
     /// The volume the app asked for, applied whenever the call is not held.
     private var volume: Float = 1
 
@@ -194,6 +198,7 @@ final class AgentSession: TransportDelegate {
         held = hold
         transport.setOutputVolume(hold ? 0 : volume)
         if hold, status == .connected { interrupt() }
+        interruptOwed = hold && status != .connected
         // A microphone the app has muted stays as it is.
         guard !micMuted else { return }
         Task { @MainActor in
@@ -301,12 +306,23 @@ final class AgentSession: TransportDelegate {
         guard status != next else { return }
         status = next
         emit(ConversationEvent.StatusChange(status: next))
+        interruptIntoHold()
     }
 
     private func setMode(_ next: AgentMode) {
         guard mode != next else { return }
         mode = next
         emit(ConversationEvent.ModeChange(mode: next))
+        interruptIntoHold()
+    }
+
+    /// The one interrupt of a hold that began while the call was not
+    /// connected, sent when there is something to interrupt: the agent
+    /// speaking, which the user would not hear.
+    private func interruptIntoHold() {
+        guard interruptOwed, held, status == .connected, mode == .speaking else { return }
+        interruptOwed = false
+        interrupt()
     }
 
     private func handleAgentPresent() {
